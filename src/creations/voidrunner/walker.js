@@ -8,15 +8,19 @@ import * as THREE from "three";
 // or station corridor needs.
 //
 // Interactables are { id, pos: Vector3, ev, label, range?, when?() }.
-// The one closest to the view ray within range gets the prompt; E emits
-// its `ev` to the story (which falls back to ambient lines).
-export function createWalker(ctx, camera, { walls = [], eye = 1.62, speed = 3.4, radius = 0.32 } = {}) {
+// The one closest to the view ray within range gets the prompt; E calls its
+// `use()` if it has one, else emits `ev` to the story (which falls back to
+// ambient lines).
+//
+// `noise` is how far the last step carried, in metres; `frozen` holds the
+// player still while something else has the keyboard.
+export function createWalker(ctx, camera, { walls = [], eye = 1.62, speed = 3.2, radius = 0.32 } = {}) {
   const { input, ui, story, audio } = ctx;
   const pos = new THREE.Vector3();
   let yaw = 0, pitch = 0, bob = 0, stepAcc = 0;
   const vel = new THREE.Vector2();
   let items = [];
-  let focus = null;
+  let focus = null, crouch = 0, noise = 0, frozen = false;
   const fwd = new THREE.Vector3();
   const to = new THREE.Vector3();
 
@@ -47,22 +51,32 @@ export function createWalker(ctx, camera, { walls = [], eye = 1.62, speed = 3.4,
     pos,
     walls,
     get yaw() { return yaw; },
+    get crouched() { return crouch > 0.5; },
+    get noise() { return noise; },
+    get height() { return eye - crouch * 0.62; },
+    set frozen(v) { frozen = v; if (v) focus = null; },
+    shove(x, z) { vel.x += x; vel.y += z; },
     place(p, faceYaw = 0) {
       pos.set(p.x, 0, p.z);
       yaw = faceYaw;
       pitch = 0;
       vel.set(0, 0);
     },
+    get items() { return items; },
     setItems(list) { items = list; },
     update(dt) {
-      const talking = ui.talking;
+      const talking = ui.talking || frozen;
       const m = input.mouse;
-      yaw -= m.dx * 0.0022;
-      pitch = Math.max(-1.35, Math.min(1.35, pitch - m.dy * 0.0022));
+      if (!frozen) {
+        yaw -= m.dx * 0.0022;
+        pitch = Math.max(-1.35, Math.min(1.35, pitch - m.dy * 0.0022));
+      }
+      const low = input.held("KeyC") || input.held("ControlLeft");
+      crouch += ((low ? 1 : 0) - crouch) * (1 - Math.exp(-dt * 11));
 
       const f = talking ? 0 : input.axis("KeyS", "KeyW");
       const s = talking ? 0 : input.axis("KeyA", "KeyD");
-      const run = input.held("ShiftLeft") ? 1.7 : 1;
+      const run = low ? 0.5 : input.held("ShiftLeft") ? 1.7 : 1;
       const tx = (-Math.sin(yaw) * f + Math.cos(yaw) * s) * speed * run;
       const tz = (-Math.cos(yaw) * f - Math.sin(yaw) * s) * speed * run;
       const k = 1 - Math.exp(-dt * 10);
@@ -75,8 +89,9 @@ export function createWalker(ctx, camera, { walls = [], eye = 1.62, speed = 3.4,
       const sp = vel.length();
       bob += dt * sp * 2.4;
       stepAcc += sp * dt;
-      if (stepAcc > 0.9) { stepAcc = 0; audio.sfx?.("step"); }
-      camera.position.set(pos.x, eye + Math.sin(bob) * 0.035 * Math.min(1, sp / 3), pos.z);
+      noise = low || sp < 0.6 ? 0 : sp > 4 ? 11 : 4.5;
+      if (stepAcc > (sp > 4 ? 1.25 : 0.95)) { stepAcc = 0; if (!low) audio.sfx("step"); }
+      camera.position.set(pos.x, eye - crouch * 0.62 + Math.sin(bob) * 0.035 * Math.min(1, sp / 3), pos.z);
       camera.rotation.set(pitch, yaw, Math.sin(bob * 0.5) * 0.004 * sp, "YXZ");
 
       // pick the interactable nearest the centre of view
@@ -97,8 +112,8 @@ export function createWalker(ctx, camera, { walls = [], eye = 1.62, speed = 3.4,
       }
       if (talking && focus) { ui.prompt(null); focus = null; }
       if (focus && input.hit("KeyE")) {
-        audio.sfx?.("blip");
-        story.emit(focus.ev);
+        audio.sfx("blip");
+        focus.use ? focus.use() : story.emit(focus.ev);
       }
     },
   };

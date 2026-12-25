@@ -41,6 +41,13 @@ contract - what you may use, and the no-edits rule) and
 - `tools/serve.js` — tiny static server rooted at the project dir.
 - `tools/verify.mjs` — headless check; playwright-core bundled with Devin
   plus the shared ms-playwright browser cache.
+- `voidrunner.html`, `src/creations/voidrunner/` — Voidrunner 3D, a three.js
+  story game that does not use the particle engine. `bulkhead.js` is the ship
+  architecture kit (ribs, panels, ceilings, door collars), `models.js` loads
+  `assets/voidrunner/` (third-party: licences in its README). Check it with
+  `node src/creations/voidrunner/check.mjs [leg...]` (a bot plays each leg;
+  `HARD=story|hard` sets difficulty; needs the server running) and
+  `node --test src/creations/voidrunner/rules.test.mjs`.
 - `ai-docs/plans/` — creation plans and roadmap. Build order: Koi Pond,
   Mirror, Telepresence; see `ai-docs/plans/README.md`.
 - Planned creations (hub cards marked soon): Mirror (webcam silhouette

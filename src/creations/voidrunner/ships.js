@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { panelTextures, glow, lightStrip, canvasTexture, rng, sign, lightCone } from "./kit.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { glow, lightStrip, canvasTexture, rng, sign, lightCone } from "./kit.js";
+import { surface, boxUV, craft, craftParts, prop } from "./models.js";
 
 // Flyable hulls and the structures they fly around. Every ship builder
 // returns a Group with nose toward -Z.
@@ -87,6 +89,76 @@ function retile(tex, u, v) {
 
 const hdr = (hex, k) => new THREE.Color(hex).multiplyScalar(k);
 
+// Build a ship out of many pieces but draw it as a few. Pieces are grouped by
+// `chunk`, and each chunk becomes one mesh per material, pivoting about its
+// own middle, so a ship also comes apart along its chunks when it blows up.
+function assembly() {
+  const chunks = new Map(), o = new THREE.Object3D();
+  const queue = (chunk, mat, geo) => {
+    const key = `${chunk}|${mat.uuid}`;
+    if (!chunks.has(key)) chunks.set(key, { mat, list: [] });
+    chunks.get(key).list.push(geo);
+  };
+  const place = (g, [x = 0, y = 0, z = 0] = [], [rx = 0, ry = 0, rz = 0] = [], mirror = false) => {
+    o.position.set(x, y, z);
+    o.rotation.set(rx, ry, rz);
+    o.updateMatrix();
+    g.applyMatrix4(o.matrix);
+    if (!mirror) return g;
+    const m = g.clone().scale(-1, 1, 1), p = m.attributes;
+    for (const a of [p.position, p.normal, p.uv]) for (let i = 0; i < a.count; i += 3) for (let k = 0; k < a.itemSize; k++) {
+      const t = a.getComponent(i, k);
+      a.setComponent(i, k, a.getComponent(i + 1, k));
+      a.setComponent(i + 1, k, t);
+    }
+    return m;
+  };
+  const A = {
+    // geometry in a tiled material; both = also mirrored across X
+    add(mat, geo, at, rot, { chunk = "hull", both = false } = {}) {
+      const g = place(boxUV(geo, mat.userData.tile), at, rot);
+      queue(chunk, mat, g);
+      if (both) queue(`${chunk}-`, mat, place(g.clone(), [], [], true));
+      return A;
+    },
+    // a real spacecraft part, repainted
+    part(name, len, mat, at, rot, { chunk = "hull", both = false, only } = {}) {
+      const [[, geo]] = craftParts(name, len, { mat, only });
+      place(geo, at, rot);
+      queue(chunk, mat, geo);
+      if (both) queue(`${chunk}-`, mat, place(geo.clone(), [], [], true));
+      return A;
+    },
+    build(g = new THREE.Group()) {
+      const c = new THREE.Vector3();
+      for (const { mat, list } of chunks.values()) {
+        const geo = mergeGeometries(list);
+        geo.computeBoundingBox();
+        geo.boundingBox.getCenter(c);
+        const m = new THREE.Mesh(geo.translate(-c.x, -c.y, -c.z), mat);
+        m.position.copy(c);
+        m.castShadow = m.receiveShadow = true;
+        g.add(m);
+      }
+      return g;
+    },
+  };
+  return A;
+}
+
+// Shared paint. Made once, after the surfaces have loaded.
+let paints;
+const paint = () => (paints ??= {
+  courier: surface("metal_plate_02", { color: "#f3efe2", tile: 5, metal: 0.25, rough: 0.75, bump: 0.7 }),
+  orange: surface("green_metal_rust", { color: "#ff6a1c", tile: 3, metal: 0.2, rough: 0.8 }),
+  steel: surface("green_metal_rust", { color: "#b3b7b9", tile: 3, metal: 0.8, rough: 0.6, bump: 0.6 }),
+  dark: surface("metal_plate_02", { color: "#4a4e52", tile: 2.5, metal: 0.6, rough: 0.7 }),
+  gnaw: surface("metal_plate_02", { color: "#8f6a55", tile: 4, metal: 0.35, rough: 0.9, bump: 1.3 }),
+  gnawRed: surface("green_metal_rust", { color: "#c8432a", tile: 3.5, metal: 0.2, rough: 0.9, bump: 1.3 }),
+  gnawBare: surface("rusty_metal_02", { color: "#c9c4ba", tile: 3, metal: 0.45, rough: 0.8 }),
+  ribbed: surface("factory_wall", { color: "#b29a78", tile: 3, metal: 0.3, rough: 0.8, bump: 1.4, side: THREE.DoubleSide }),
+});
+
 // Additive exhaust flame: a tapered tube, bright where it faces the eye,
 // fading toward the tail. Length is driven by scaling the mesh along Z.
 function flame(radius, color) {
@@ -109,7 +181,7 @@ function flame(radius, color) {
       varying float vT; varying vec3 vN; varying vec3 vV;
       void main() {
         float face = pow(abs(dot(normalize(vN), normalize(vV))), 1.6);
-        float a = face * pow(1.0 - vT, 1.8) * uPow;
+        float a = face * pow(clamp(1.0 - vT, 0.0, 1.0), 1.8) * uPow;
         gl_FragColor = vec4(mix(uCol, vec3(1.0), 0.55 * (1.0 - vT)) * a * 3.0, 1.0);
       }`,
     blending: THREE.AdditiveBlending,
@@ -141,6 +213,7 @@ function thrustSetter(parts, idle) {
       p.fl.material.uniforms.uPow.value = 0.15 + k * 0.85;
       p.halo.material.color.copy(p.color).multiplyScalar(0.08 + k * 0.55);
       p.halo.scale.setScalar(p.radius * (5 + k * 6));
+      p.fl.visible = p.halo.visible = p.disc.visible = k > 0;
     }
   };
   set(idle);
@@ -151,15 +224,10 @@ function thrustSetter(parts, idle) {
 // so the hangar can park it on a pad without an offset.
 export function buildKestrel() {
   const g = new THREE.Group();
-  const tex = panelTextures({ base: "#c9ced2", seam: "#6f777d", cells: 6, seed: 11 });
-  const hull = (u, v) => new THREE.MeshStandardMaterial({ map: retile(tex.map, u, v), roughnessMap: retile(tex.rough, u, v), metalness: 0.62, roughness: 0.62 });
-  const hullSkin = hull(3, 5);
-  const hullFlat = hull(0.22, 0.22);
-  const paint = new THREE.MeshStandardMaterial({ color: "#e0672a", metalness: 0.35, roughness: 0.45 });
-  const dark = new THREE.MeshStandardMaterial({ color: "#1d2227", metalness: 0.85, roughness: 0.38 });
+  const { courier: hullSkin, courier: hullFlat, orange: paintM, dark, steel } = paint();
   const glass = new THREE.MeshStandardMaterial({ color: "#04101a", metalness: 1, roughness: 0.06, emissive: "#0b3247", emissiveIntensity: 0.5 });
   const add = (geo, mat, x = 0, y = 0, z = 0, to = g) => {
-    const m = new THREE.Mesh(geo, mat);
+    const m = new THREE.Mesh(mat.userData.tile ? boxUV(geo, mat.userData.tile) : geo, mat);
     m.position.set(x, y, z);
     to.add(m);
     return m;
@@ -171,7 +239,7 @@ export function buildKestrel() {
     [1.6, 1.32, 0.78, 1.46, 3], [3.6, 1.2, 0.72, 1.46, 3], [5.2, 0.95, 0.58, 1.47, 2.8], [6.2, 0.7, 0.42, 1.48, 2.6],
   ], { seg: 36 }), hullSkin);
   // painted collar behind the nose, canopy blister, dorsal spine
-  add(loft([[-5.5, 0.535, 0.335, 1.25, 2.4], [-5.0, 0.64, 0.4, 1.27, 2.4]], { capStart: false, capEnd: false }), paint);
+  add(loft([[-5.5, 0.535, 0.335, 1.25, 2.4], [-5.0, 0.64, 0.4, 1.27, 2.4]], { capStart: false, capEnd: false }), paintM);
   add(loft([
     [-4.9, 0.05, 0.04, 1.52, 2], [-4.3, 0.4, 0.25, 1.63, 2], [-3.3, 0.62, 0.42, 1.8, 2.1],
     [-2.3, 0.66, 0.46, 1.9, 2.1], [-1.3, 0.54, 0.36, 1.95, 2], [-0.3, 0.18, 0.1, 1.95, 2],
@@ -189,10 +257,10 @@ export function buildKestrel() {
   const side = new THREE.Group();
   const wing = [[0.45, -5.0], [1.25, -1.4], [5.4, 3.0], [5.55, 4.7], [3.4, 4.6], [1.2, 5.6], [0.45, 5.6]];
   add(plate(wing, 0.17, 0.05), hullFlat, 0, 1.22, 0, side);
-  add(plate([[4.3, 1.95], [4.75, 2.43], [4.75, 4.6], [4.3, 4.58]], 0.03, 0), paint, 0, 1.33, 0, side);
+  add(plate([[4.3, 1.95], [4.75, 2.43], [4.75, 4.6], [4.3, 4.58]], 0.03, 0), paintM, 0, 1.33, 0, side);
   add(plate([[1.5, -1.0], [2.0, -0.45], [2.0, 0.4], [1.5, 0.4]], 0.03, 0), dark, 0, 1.33, 0, side);
   // wingtip rail and gun
-  add(new THREE.BoxGeometry(0.24, 0.24, 2.7), paint, 5.5, 1.22, 3.7, side);
+  add(new THREE.BoxGeometry(0.24, 0.24, 2.7), paintM, 5.5, 1.22, 3.7, side);
   const gun = add(new THREE.CylinderGeometry(0.06, 0.08, 2.2, 10), dark, 5.5, 1.22, 1.5, side);
   gun.rotation.x = Math.PI / 2;
   // engine nacelle with intake lip
@@ -209,7 +277,7 @@ export function buildKestrel() {
   // canted tail fin on the nacelle
   const tail = add(fin([[3.8, 0], [6.7, 0], [7.25, 2.0], [6.4, 2.0]], 0.1), hullFlat, 1.85, 2.2, 0, side);
   tail.rotation.z = -0.38;
-  const tailTip = add(fin([[6.1, 1.55], [7.13, 1.55], [7.25, 2.0], [6.4, 2.0]], 0.13, 0), paint, 1.85, 2.2, 0, side);
+  const tailTip = add(fin([[6.1, 1.55], [7.13, 1.55], [7.25, 2.0], [6.4, 2.0]], 0.13, 0), paintM, 1.85, 2.2, 0, side);
   tailTip.rotation.z = -0.38;
   g.add(side);
   const mirror = side.clone();
@@ -254,62 +322,33 @@ export function buildKestrel() {
   return g;
 }
 
-// Gnaw raider: a lopsided knife of a ship. One long blade hull, a squat
-// pod bolted beside it, a forward-swept wing on one side only.
+// The Gnaw build ships from whatever they tow home: spent boosters, satellite
+// buses, docking frames. Nothing matches and everything is bolted.
+
+// Jackal: a satellite bus with a booster slung beside it and one swept blade.
 export function buildRaider() {
-  const g = new THREE.Group();
-  const tex = panelTextures({ base: "#3b3134", seam: "#151114", cells: 5, seed: 23 });
-  const hull = new THREE.MeshStandardMaterial({ map: retile(tex.map, 2, 4), roughnessMap: retile(tex.rough, 2, 4), metalness: 0.75, roughness: 0.6 });
-  const flat = new THREE.MeshStandardMaterial({ map: retile(tex.map, 0.2, 0.2), metalness: 0.75, roughness: 0.5 });
-  const rust = new THREE.MeshStandardMaterial({ color: "#6e261d", metalness: 0.5, roughness: 0.55 });
-  const dark = new THREE.MeshStandardMaterial({ color: "#0e0c0e", metalness: 0.9, roughness: 0.35 });
-  const add = (geo, mat, x = 0, y = 0, z = 0) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    g.add(m);
-    return m;
-  };
-  add(loft([[-7.2, 0.05, 0.05, 0, 3, -1.2], [-5, 0.36, 0.3, 0, 3.5, -1.2], [-1, 0.82, 0.62, 0, 3.5, -1.2], [3, 0.92, 0.72, 0, 3.5, -1.2], [5, 0.62, 0.5, 0, 3, -1.2]]), hull);
-  add(loft([[-2.7, 0.1, 0.1, 0.25, 3, 1.5], [-1.5, 0.7, 0.55, 0.25, 3, 1.5], [2, 0.96, 0.76, 0.25, 3, 1.5], [4.5, 0.7, 0.6, 0.25, 3, 1.5]]), hull);
-  add(new THREE.BoxGeometry(2.4, 0.42, 2.6), dark, 0.15, 0.05, 1.6);
-  add(new THREE.BoxGeometry(0.5, 0.5, 3.2), rust, 0.15, 0.3, 1.4);
-  const blade = add(plate([[2.2, 3.6], [2.3, 0.8], [6.3, -3.6], [6.6, -3.3], [3.7, 3.9]], 0.15, 0.04), flat, 0, 0.1, 0);
-  blade.rotation.z = 0.2;
-  const bladeEdge = add(plate([[5.2, -2.0], [6.3, -3.6], [6.6, -3.3], [5.6, -1.7]], 0.19, 0), rust, 0, 0.1, 0);
-  bladeEdge.rotation.z = 0.2;
-  add(plate([[-1.9, 1.0], [-3.7, 2.9], [-3.7, 4.3], [-1.9, 4.5]], 0.14, 0.04), flat, 0, -0.1, 0);
-  const keel = add(fin([[-1, 0], [3.6, 0], [4.4, -2.5], [3.3, -2.5]], 0.12), flat, -1.5, -0.5, 0);
-  keel.rotation.z = -0.3;
-  add(fin([[0, 0], [4.6, 0], [5.3, 1.9], [4.5, 1.7]], 0.12), rust, -1.26, 0.62, 0);
-  for (const x of [1.2, 1.8]) {
-    const gun = add(new THREE.CylinderGeometry(0.05, 0.07, 2.6, 8), dark, x, 0.05, -3.2);
-    gun.rotation.x = Math.PI / 2;
-  }
-  const red = "#ff2a1a";
-  const slit = lightStrip(5.2, red, 4, 0.06);
-  slit.rotation.y = Math.PI / 2;
-  slit.position.set(-1.2, 0.66, -0.4);
-  const eye = lightStrip(1.1, red, 5, 0.09);
-  eye.position.set(1.5, 0.62, -1.75);
-  const slit2 = lightStrip(3, red, 3, 0.05);
-  slit2.rotation.y = Math.PI / 2;
-  slit2.position.set(2.47, 0.3, 1.2);
-  g.add(slit, eye, slit2);
-
-  const parts = [];
-  const big = nozzle(0.56, "#ff4a26", parts);
-  big.position.set(-1.2, 0, 5.03);
-  const small = nozzle(0.4, "#ff4a26", parts);
-  small.position.set(1.5, 0.25, 4.53);
+  const p = paint(), A = assembly();
+  A.part("agena", 12.5, p.gnaw, [-1.3, 0, -0.6], [0, Math.PI, 0]);
+  A.part("srb", 10.5, p.gnawBare, [1.7, 0.1, 0.6], [0, 0, 0], { chunk: "pod" });
+  A.part("docking", 4.4, p.dark, [0.2, 0, 1.6], [0, Math.PI / 2, 0]);
+  A.add(p.gnawRed, plate([[2.2, 3.6], [2.3, 0.8], [6.9, -4.6], [7.2, -4.2], [3.9, 3.9]], 0.16, 0.05), [0, 0.15, 0], [0, 0, 0.2], { chunk: "blade" });
+  A.add(p.ribbed, plate([[-2.0, 0.4], [-4.6, 3.0], [-4.6, 4.8], [-2.0, 4.7]], 0.14, 0.04), [0, -0.1, 0], [0, 0, 0.12], { chunk: "stub" });
+  A.add(p.gnawRed, fin([[0.6, 0], [4.8, 0], [5.6, 2.5], [4.7, 2.3]], 0.12), [-1.3, 0.8, 0], [0, 0, 0.1], { chunk: "fin" });
+  A.add(p.ribbed, fin([[0, 0], [3.6, 0], [4.4, -2.3], [3.4, -2.3]], 0.12), [-1.6, -0.8, 0], [0, 0, -0.3], { chunk: "fin" });
+  for (const x of [-0.35, 0.35]) A.add(p.dark, new THREE.CylinderGeometry(0.07, 0.1, 4.2, 10), [0.35 + x, -0.75, -4.6], [Math.PI / 2, 0, 0], { chunk: "guns" });
+  A.add(p.dark, new THREE.BoxGeometry(1.3, 0.7, 2.6), [0.35, -0.75, -2], [], { chunk: "guns" });
+  const g = A.build(), parts = [];
+  const big = nozzle(0.62, "#ff6a2c", parts), small = nozzle(0.46, "#ff6a2c", parts);
+  big.position.set(-1.3, 0, 5.7);
+  small.position.set(1.7, 0.1, 5.9);
   g.add(big, small);
-  // a beacon that keeps the ship readable when it is a few pixels across
-  const beacon = glow(red, 9, 0.55);
-  beacon.position.set(0, 0, 4.6);
+  // a stern lamp keeps the ship readable when it is a few pixels across
+  const beacon = glow("#ff5a30", 6, 0.35);
+  beacon.position.set(0, 0, 6);
   g.add(beacon);
-
   g.userData = {
-    engines: [new THREE.Vector3(-1.2, 0, 5.1), new THREE.Vector3(1.5, 0.25, 4.6)],
-    muzzle: new THREE.Vector3(1.5, 0.05, -4.6),
+    engines: [new THREE.Vector3(-1.3, 0, 5.9), new THREE.Vector3(1.7, 0.1, 6.1)],
+    muzzle: new THREE.Vector3(0.35, -0.75, -6.8),
     setThrust: thrustSetter(parts, 0.7),
   };
   return g;
@@ -327,9 +366,13 @@ const adder = (root) => (geo, mat, x = 0, y = 0, z = 0, to = root) => {
   return m;
 };
 
-function hullMaterial({ base, seam, seed, u = 4, v = 4, metal = 0.6, rough = 0.65, stripes = false, side = THREE.FrontSide }) {
-  const t = panelTextures({ base, seam, seed, cells: 6, stripes });
-  return new THREE.MeshStandardMaterial({ map: retile(t.map, u, v), roughnessMap: retile(t.rough, u, v), metalness: metal, roughness: rough, side });
+// Plating for the big structures. Their lofts and lathes carry 0..1 UVs, so the
+// repeat counts are given per hull instead of per metre.
+function hullMaterial({ base, u = 4, v = 4, metal = 0.55, rough = 0.85, side = THREE.FrontSide, tex = "metal_plate_02" }) {
+  const m = surface(tex, { color: base, metal, rough, bump: 1.2, side });
+  for (const k of ["map", "normalMap", "roughnessMap"]) m[k] = retile(m[k], u, v);
+  m.metalnessMap = m.roughnessMap;
+  return m;
 }
 
 // Rows of lit windows in runs, the way occupied decks read from outside.
@@ -580,9 +623,13 @@ export function buildDelta() {
   const pink = "#ff9ad5", cyan = "#6fe3ff";
   const wins = windowTexture({ seed: 9, lit: 0.45, warm: "#ffd2a8", cool: "#ff9ad5" });
 
-  const prof = [[0.01, -60], [6, -56], [12, -46], [17, -36], [17, 34], [22, 36], [22, 42], [19, 44.5], [12, 46.5], [5, 48], [0.01, 48.5]].map(([x, y]) => new THREE.Vector2(x, y));
-  add(new THREE.LatheGeometry(prof, 64), hull);
-  const band = windowBand(17.25, 26, wins, 3, 2.2);
+  // the hub: real station modules, with a lit window drum round the middle
+  const core = craft("gateway", 176);
+  core.rotation.set(Math.PI / 2, 0, 0);
+  g.add(core);
+  add(new THREE.CylinderGeometry(15, 15, 30, 48), hull, 0, 2, 0);
+  for (const y of [-14, 18]) add(new THREE.CylinderGeometry(16.4, 16.4, 2, 48), steel, 0, y, 0);
+  const band = windowBand(15.3, 20, wins, 3, 1.8);
   band.position.y = 4;
   g.add(band);
   const eq = add(new THREE.TorusGeometry(34, 2.6, 12, 64), steel, 0, -18, 0);
@@ -660,9 +707,9 @@ export function buildDelta() {
   botL.position.y = -83;
   g.add(topL, botL);
 
-  add(new THREE.PlaneGeometry(34, 8.5), dark, 0, 26, 17.9);
+  add(new THREE.BoxGeometry(35, 9, 0.8), dark, 0, 27, 21);
   const name = sign("DELTA TRANSFER", 32, { fg: pink, intensity: 2.2, font: "700 58px 'Segoe UI', sans-serif" });
-  name.position.set(0, 26, 18.05);
+  name.position.set(0, 27, 21.5);
   g.add(name);
 
   // beacon buoys: four dead, two still blinking
@@ -731,8 +778,8 @@ function stencilTexture(text, sub) {
 export function buildBlackbird() {
   const g = new THREE.Group();
   const add = adder(g);
-  const hull = hullMaterial({ base: "#59615d", seam: "#202624", seed: 51, u: 6, v: 12, metal: 0.7, rough: 0.78 });
-  const hullB = hullMaterial({ base: "#454c49", seam: "#181c1b", seed: 52, u: 2, v: 2, metal: 0.7, rough: 0.8 });
+  const hull = hullMaterial({ base: "#8d9993", seam: "#202624", seed: 51, u: 6, v: 12, metal: 0.7, rough: 0.78 });
+  const hullB = hullMaterial({ base: "#737c78", seam: "#181c1b", seed: 52, u: 2, v: 2, metal: 0.7, rough: 0.8 });
   const dark = new THREE.MeshStandardMaterial({ color: "#121514", metalness: 0.8, roughness: 0.6 });
   const red = "#ff3020", amber = "#ffb347";
 
@@ -759,17 +806,17 @@ export function buildBlackbird() {
   // cargo pods, a few missing
   // colony tanks, a few torn away; the line's orange band on some
   const pr = rng(19);
-  const tank = new THREE.CylinderGeometry(4.8, 4.8, 12.5, 18);
-  tank.rotateX(Math.PI / 2);
-  const band = new THREE.CylinderGeometry(4.95, 4.95, 1.6, 18, 1, true);
-  band.rotateX(Math.PI / 2);
-  const paint = new THREE.MeshStandardMaterial({ color: "#a2491f", metalness: 0.4, roughness: 0.7 });
+  const p = paint(), A = assembly();
   for (let z = -66; z <= 24; z += 15) for (let k = 0; k < 4; k++) {
     if (pr() < 0.22) continue;
     const a = (k * Math.PI) / 2 + Math.PI / 4;
-    add(tank, pr() < 0.5 ? hullB : hull, Math.cos(a) * 12.5, Math.sin(a) * 12.5, z);
-    if (pr() < 0.45) add(band, paint, Math.cos(a) * 12.5, Math.sin(a) * 12.5, z + 3);
+    const at = [Math.cos(a) * 12.5, Math.sin(a) * 12.5, z];
+    if (pr() < 0.5) A.part("agena", 15, p.steel, at, [0, 0, a]);
+    else A.part("tank", 19, pr() < 0.5 ? p.orange : p.gnawBare, at, [0, 0, a]);
   }
+  for (let z = -73; z <= 32; z += 15) A.add(p.dark, new THREE.TorusGeometry(12.5, 0.5, 8, 40), [0, 0, z]);
+  A.part("gateway", 44, p.steel, [0, 20, -98], [0, 0, 0]).part("tdrsb", 34, p.steel, [0, -17, -100], [Math.PI, 0, 0]);
+  A.build(g);
   // a row of command-deck windows, nearly all dark; Mags keeps one deck warm
   const winTex = windowTexture({ cols: 48, rows: 1, lit: 0.07, warm: "#ffb070", seed: 13 });
   for (const sx of [-1, 1]) {
@@ -937,15 +984,182 @@ export function buildRocks({ count = 420, big = 10, seed = 3, inner = 150, outer
 
 // A torn-off piece of some older ship, for the Graveyard.
 export function buildHulkPiece(seed) {
-  const g = new THREE.Group();
-  const add = adder(g);
-  const r = rng(seed);
-  const mat = hullMaterial({ base: ["#5d5a55", "#4c5658", "#6a5146"][seed % 3], seed: 60 + seed, seam: "#1c1c1c", u: 3, v: 4, metal: 0.7, rough: 0.8, side: THREE.DoubleSide });
-  const dark = new THREE.MeshStandardMaterial({ color: "#141414", metalness: 0.8, roughness: 0.6 });
-  const w = 5 + r() * 7, len = 20 + r() * 30;
-  add(loft([[0, w * 0.7, w * 0.6, 0, 3], [len * 0.3, w, w * 0.8, 0, 3], [len, w * 0.9, w * 0.75, 0, 3]], { seg: 24, capStart: false, capEnd: false }), mat);
-  tornEnd(add, 0, w * 0.7, mat, dark, seed * 3, -1);
-  tornEnd(add, len, w * 0.9, mat, dark, seed * 3 + 1, 1);
+  const r = rng(seed), p = paint(), A = assembly();
+  const shell = surface("metal_plate_02", { color: ["#77736b", "#66757a", "#85695a"][seed % 3], tile: 9, metal: 0.6, rough: 0.9, bump: 1.4, side: THREE.DoubleSide });
+  const w = 5 + r() * 5, len = 22 + r() * 26;
+  const kind = seed % 3;
+  if (kind === 0) A.part("tank", len * 1.2, shell, [0, 0, 0]);
+  else if (kind === 1) A.add(shell, new THREE.CylinderGeometry(w, w, len, 28, 1, true, 0, 4.4), [], [Math.PI / 2, 0, 0]);
+  else A.part("srb", len * 1.5, shell, [0, 0, 0]);
+  A.part("docking", w * 2.6, p.steel, [w * 0.3, 0, -len * 0.45], [r() * 2, r() * 2, 0]);
+  A.part("gateway", w * 2.2, p.gnawBare, [0, w * 0.4, len * 0.3], [r() * 3, r() * 3, 0], { only: /HALO|I-Hab$/ });
+  // a buckled frame where the skin has gone
+  for (let i = 0; i < 9; i++) A.add(p.steel, new THREE.TorusGeometry(w * 0.96, 0.22, 6, 26, 4 + r() * 2), [0, 0, (i / 8 - 0.5) * len * 0.95], [0, 0, r() * 0.6]);
+  const g = A.build();
   g.userData.r = len * 0.6;
+  return g;
+}
+
+// ---------- encounter pieces ----------
+
+// Relay four: a real relay satellite, scaled up, with one antenna mast sawn
+// through and left hanging by its cable.
+export function buildRelay() {
+  const p = paint(), g = new THREE.Group(), A = assembly();
+  const bus = craft("tdrsb", 64);
+  bus.rotation.y = Math.PI / 2;
+  g.add(bus);
+  const mast = (len, at, rot, chunk) => {
+    const lattice = [];
+    for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) lattice.push(new THREE.CylinderGeometry(0.13, 0.13, len, 8).translate(x, len / 2, z));
+    for (let y = 1; y < len - 1; y += 2.4) for (let k = 0; k < 4; k++) {
+      const b = new THREE.CylinderGeometry(0.07, 0.07, 3.1, 6).rotateZ(Math.PI / 4).translate(0, y + 1, 1).rotateY((k * Math.PI) / 2);
+      lattice.push(b, new THREE.CylinderGeometry(0.08, 0.08, 2, 6).rotateZ(Math.PI / 2).translate(0, y, 1).rotateY((k * Math.PI) / 2));
+    }
+    A.add(p.steel, mergeGeometries(lattice), at, rot, { chunk });
+  };
+  mast(9, [0, 5, 0], [0, 0, 0], "stub");
+  mast(21, [3.4, 15, 0.5], [0.3, 0.4, -1.2], "fallen");
+  A.part("docking", 7, p.steel, [0, 3, 0], [Math.PI / 2, 0, 0], { chunk: "stub" });
+  A.build(g);
+  const name = new THREE.Mesh(new THREE.PlaneGeometry(8, 2), new THREE.MeshStandardMaterial({ map: stencilTexture("RELAY 4", "ANCHOR LINES"), transparent: true, depthWrite: false, roughness: 0.8 }));
+  name.position.set(0, -0.5, 4.6);
+  g.add(name);
+  const red = lamp("#ff3b22", 5, 1.2);
+  red.position.set(0, 14.6, 0);
+  g.add(red);
+  const blink = blinker([red], 1.3, 0.3);
+  g.userData = {
+    dock: { pos: new THREE.Vector3(0, 6, 46), normal: new THREE.Vector3(0, 0, 1) },
+    colliders: [{ c: new THREE.Vector3(), r: 9 }, { c: new THREE.Vector3(0, 12, 0), r: 4 }, { c: new THREE.Vector3(-18, 0, 0), r: 6 }, { c: new THREE.Vector3(18, 0, 0), r: 6 }],
+    tick(t) { blink(t); g.rotation.z = Math.sin(t * 0.05) * 0.06; },
+  };
+  return g;
+}
+
+// Lancer: a survey boom turned into one very long gun, with a fuel tank
+// strapped either side to feed it.
+export function buildLancer() {
+  const p = paint(), A = assembly();
+  A.part("srb", 19, p.gnawBare, [0, 0, -4], [0, 0, 0], { chunk: "gun" });
+  A.part("docking", 7.5, p.dark, [0, 0, 1.4], [0, 0, Math.PI / 2]);
+  A.part("agena", 9, p.gnaw, [0, 1.5, 3.2], [0, Math.PI, 0]);
+  A.part("tank", 9, p.gnawRed, [5.4, 0, 2], [0, 0, 0], { chunk: "tank", both: true });
+  for (const z of [-0.4, 4]) A.add(p.steel, new THREE.BoxGeometry(11, 0.34, 0.8), [0, 0, z], [], { chunk: "spar" });
+  for (const z of [-12, -10, -8]) A.add(p.gnawRed, new THREE.TorusGeometry(0.95, 0.2, 8, 24), [0, 0, z], [], { chunk: "gun" });
+  const g = A.build(), parts = [];
+  for (const s of [-1, 1]) { const n = nozzle(0.62, "#ff6a2c", parts); n.position.set(s * 5.4, 0, 6.6); g.add(n); }
+  const eye = glow("#fff1d6", 3, 1.6);
+  eye.position.set(0, 0, -14);
+  g.add(eye);
+  g.userData = { engines: [new THREE.Vector3(-5.4, 0, 6.8), new THREE.Vector3(5.4, 0, 6.8)], muzzle: new THREE.Vector3(0, 0, -14), eye, setThrust: thrustSetter(parts, 0.5) };
+  return g;
+}
+
+// Mule: a drop tank and two boosters behind a plough.
+export function buildMule() {
+  const p = paint(), A = assembly();
+  A.part("tank", 21, p.gnawRed, [0, 0, 1.5], [0, 0, 0]);
+  A.part("srb", 17, p.gnawBare, [3.6, -0.6, 2.5], [0, 0, 0], { chunk: "booster", both: true });
+  A.part("docking", 8.4, p.dark, [0, 0, -6], [0, 0, 0], { chunk: "plough" });
+  const blade = surface("metal_plate_02", { color: "#c9c2b0", tile: 4, metal: 0.5, rough: 0.7, bump: 1.4, side: THREE.DoubleSide });
+  A.add(blade, new THREE.CylinderGeometry(9.5, 9.5, 9, 28, 1, true, Math.PI - 0.66, 1.32), [0, 0, 0.4], [], { chunk: "plough" });
+  for (const y of [-3.4, 0, 3.4]) A.add(p.steel, new THREE.TorusGeometry(9.6, 0.24, 8, 24, 1.32), [0, y, 0.4], [Math.PI / 2, 0, -Math.PI / 2 - 0.66], { chunk: "plough" });
+  A.add(p.ribbed, new THREE.BoxGeometry(2.4, 2.2, 6), [4.6, 2.6, 0], [], { chunk: "rack", both: true });
+  for (const x of [4.05, 5.15]) for (const y of [2.1, 3.1]) A.add(p.dark, new THREE.CylinderGeometry(0.42, 0.42, 0.5, 16), [x, y, -3.1], [Math.PI / 2, 0, 0], { chunk: "rack", both: true });
+  const g = A.build(), parts = [];
+  for (const x of [-3.6, 3.6]) { const n = nozzle(0.95, "#ff6a2c", parts); n.position.set(x, -0.6, 11); g.add(n); }
+  g.userData = { engines: [new THREE.Vector3(-3.6, -0.6, 11.3), new THREE.Vector3(3.6, -0.6, 11.3)], muzzle: new THREE.Vector3(0, 3, -4), setThrust: thrustSetter(parts, 0.5) };
+  return g;
+}
+
+// The Tithe: the Blackbird's severed tail, six years later, with a wheelhouse
+// at the front and four turrets where the cargo tanks used to hang.
+export function buildTithe() {
+  const p = paint(), g = new THREE.Group(), add = adder(g), A = assembly();
+  const old = surface("metal_plate_02", { color: "#7f8a83", tile: 13, metal: 0.55, rough: 0.9, bump: 1.4 });
+  A.add(old, loft([[-40, 5, 4, 1, 3.4], [-34, 9, 7, 1, 3.4], [-28, 9, 8, 0, 4], [22, 9, 8, 0, 4], [27, 17, 13, 0, 3.2], [46, 17, 13, 0, 3.2], [52, 13, 10, 0, 3]], { seg: 36 }));
+  const glass = new THREE.MeshStandardMaterial({ color: "#120a06", metalness: 0.9, roughness: 0.15, emissive: "#ff8a3a", emissiveIntensity: 0.25 });
+  add(loft([[-41, 4, 0.6, 3.6, 3], [-35, 7.2, 2, 5.4, 3], [-29, 7, 2.4, 7.4, 3]], { seg: 24 }), glass);
+  // six years of additions: tanks, a second reactor, frames, radio masts
+  A.part("tank", 34, p.gnawRed, [6.5, 10.5, 4], [0, 0.05, 0]).part("srb", 40, p.gnawBare, [-6, 11, 2], [0, -0.03, 0]);
+  A.part("gateway", 30, p.gnaw, [0, -12, -6], [0, 0, 0], { only: /HALO|I-Hab$|ERMXL|Airlock$/ });
+  A.part("docking", 17, p.dark, [0, 9, -20], [0, 0, 0]).part("docking", 22, p.dark, [0, 0, 24], [0, 0, Math.PI / 2]);
+  A.part("tdrsb", 40, p.steel, [0, 20, 36], [0, 0, 0]);
+  for (const [w, h, d, x, y, z] of [[0.6, 10, 16, 9.5, 1, 6], [0.6, 11, 14, -9.5, -1, -14]]) A.add(p.ribbed, new THREE.BoxGeometry(w, h, d), [x, y, z], [0, 0, 0.02]);
+  A.add(p.ribbed, new THREE.BoxGeometry(0.7, 15, 14), [17.3, 1, 38], [], { chunk: "skirt", both: true });
+  for (const z of [-24, -12, 0, 12]) A.add(p.steel, new THREE.BoxGeometry(19.4, 17.2, 0.5), [0, 0, z]);
+  const name = new THREE.MeshStandardMaterial({ map: stencilTexture("BLACKBIRD", "CCV-0417 AFT"), transparent: true, roughness: 0.9, depthWrite: false });
+  for (const s of [-1, 1]) add(new THREE.PlaneGeometry(11, 2.75), name, s * 9.12, 3, -6).rotation.y = (s * Math.PI) / 2;
+
+  const turrets = [[-11, 7, -20], [11, 7, -20], [-11, -7, 8], [11, -7, 8]].map(([x, y, z]) => {
+    const t = new THREE.Group(), base = assembly(), top = assembly(), head = new THREE.Group();
+    t.position.set(x, y, z);
+    base.add(p.gnawRed, new THREE.CylinderGeometry(2.7, 3, 1.6, 28)).add(p.dark, new THREE.CylinderGeometry(2.2, 2.2, 3, 24)).part("docking", 5, p.steel, [-Math.sign(x) * 2.4, 0, 0], [0, Math.PI / 2, 0]);
+    base.build(t);
+    top.add(p.gnaw, loft([[-2.6, 1.2, 0.7, 0, 5], [-1.6, 1.7, 1.3, 0, 5], [1.8, 1.7, 1.4, 0, 5], [2.4, 1.2, 1, 0, 5]], { seg: 24 }), [0, 0.2, 0]);
+    for (const bx of [-0.8, 0.8]) {
+      top.add(p.dark, new THREE.CylinderGeometry(0.24, 0.3, 6.6, 14), [bx, 0, -5], [Math.PI / 2, 0, 0]);
+      top.add(p.steel, new THREE.CylinderGeometry(0.42, 0.42, 1.5, 14), [bx, 0, -3.2], [Math.PI / 2, 0, 0]).add(p.steel, new THREE.CylinderGeometry(0.38, 0.38, 0.7, 14), [bx, 0, -8.1], [Math.PI / 2, 0, 0]);
+    }
+    top.build(head);
+    t.add(head);
+    const eye = add(new THREE.BoxGeometry(0.7, 0.3, 0.1), new THREE.MeshBasicMaterial({ color: hdr("#ff3b1c", 3) }), 0, 0.9, -2.5, head);
+    g.add(t);
+    return { group: t, head, eye };
+  });
+  // vents: shut behind plates until the turrets are gone
+  const hot = new THREE.MeshBasicMaterial({ color: hdr("#ff7a26", 1.7) });
+  const vents = [-1, 1].map((s) => {
+    const v = new THREE.Group(), L = assembly();
+    v.position.set(s * 17.8, 0, 36);
+    v.rotation.y = (s * Math.PI) / 2;
+    add(new THREE.PlaneGeometry(9.4, 11.4), hot, 0, 0, 0.05, v);
+    L.add(p.dark, new THREE.BoxGeometry(10.6, 0.8, 1.2), [0, 6, 0.4]).add(p.dark, new THREE.BoxGeometry(10.6, 0.8, 1.2), [0, -6, 0.4]).add(p.dark, new THREE.BoxGeometry(0.8, 12, 1.2), [5, 0, 0.4], [], { both: true });
+    for (let i = -3; i <= 3; i++) L.add(p.steel, new THREE.BoxGeometry(9.4, 1.1, 0.12), [0, i * 1.6, 0.6], [0.7, 0, 0]);
+    L.build(v);
+    v.add(glow("#ff7a26", 20, 0.6));
+    v.visible = false;
+    g.add(v);
+    return v;
+  });
+  const parts = [];
+  for (const [x, y] of [[-8, -5], [8, -5], [-8, 5], [8, 5]]) { const n = nozzle(3.4, "#ff6a2c", parts); n.position.set(x, y, 52.2); g.add(n); }
+  A.build(g);
+  g.userData = {
+    turrets, vents, spheres: [[-34, 9], [-18, 11], [-2, 11], [14, 11], [30, 17], [45, 17]].map(([z, r]) => ({ c: new THREE.Vector3(0, 0, z), r })),
+    engines: [new THREE.Vector3(-8, 0, 53), new THREE.Vector3(8, 0, 53)], muzzle: new THREE.Vector3(0, 10, -20), setThrust: thrustSetter(parts, 0.4),
+  };
+  return g;
+}
+
+// Contact mine: a cast shell bolted round its waist, eight lead horns.
+export function buildMine() {
+  const p = paint(), A = assembly();
+  const cast = surface("green_metal_rust", { color: "#5d5a53", tile: 2.4, metal: 0.5, rough: 0.9, bump: 1.6 });
+  A.add(cast, new THREE.SphereGeometry(1.8, 36, 24)).add(cast, new THREE.CylinderGeometry(2.02, 2.02, 0.3, 40));
+  for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; A.add(p.steel, new THREE.CylinderGeometry(0.09, 0.09, 0.5, 6), [Math.cos(a) * 1.92, 0, Math.sin(a) * 1.92]); }
+  for (const y of [-1, 1]) for (let i = 0; i < 4; i++) {
+    const a = (i / 4 + (y > 0 ? 0.125 : 0)) * Math.PI * 2, d = new THREE.Vector3(Math.cos(a), y * 0.75, Math.sin(a)).normalize();
+    const e = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d));
+    A.add(p.dark, new THREE.CylinderGeometry(0.34, 0.4, 0.22, 16), d.clone().multiplyScalar(1.85).toArray(), [e.x, e.y, e.z]);
+    A.add(p.gnawRed, new THREE.CapsuleGeometry(0.15, 0.55, 4, 12), d.clone().multiplyScalar(2.2).toArray(), [e.x, e.y, e.z]);
+  }
+  A.add(p.steel, new THREE.TorusGeometry(0.4, 0.09, 8, 20), [0, 2.1, 0]);
+  const g = A.build(), l = lamp("#ff3b22", 7, 1.4);
+  g.add(l);
+  g.userData.lamp = l;
+  return g;
+}
+
+// Loose freight ("salvage") or a repair chest, at a size you can fly into.
+const FREIGHT = [["portable_generator", 4.4], ["old_military_crate", 5], ["propane_tank", 3.8], ["industrial_storage_cart", 5], ["metal_toolbox", 4]];
+let nextFreight = 0;
+export function buildPickup(kind) {
+  const g = new THREE.Group();
+  const [name, size] = kind === "repair" ? ["metal_tool_chest", 4.2] : FREIGHT[nextFreight++ % FREIGHT.length];
+  const o = prop(name, { size });
+  o.position.y = -o.size.y / 2;
+  g.add(o, lamp(kind === "repair" ? "#fff0d8" : "#ff9a4a", 8, 0.35));
   return g;
 }

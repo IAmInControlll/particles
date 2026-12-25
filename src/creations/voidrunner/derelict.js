@@ -1,8 +1,14 @@
 import * as THREE from "three";
-import { panelTextures, lightStrip, glow, environment, crewFigure, objectiveMarker, rng } from "./kit.js";
+import { lightStrip, glow, glowTexture, environment, objectiveMarker, rng } from "./kit.js";
+import { person, prop, surface, rawCraft } from "./models.js";
 import { createParticles } from "./fx.js";
+import { lineWall, lineCeiling, linerMats, collar, housed } from "./bulkhead.js";
+import { createBuilder } from "./stationKit.js";
 import { createWalker } from "./walker.js";
 import * as K from "./derelict-kit.js";
+import { createCutter } from "./cutter.js";
+import { createPanelUi } from "./panelUi.js";
+import { buildGraph } from "./nav.js";
 
 // The Blackbird, deck 2: a dead carrier the player boards from the Kestrel.
 //
@@ -13,6 +19,9 @@ import * as K from "./derelict-kit.js";
 //
 // State is derived from story.flags every frame, so jumping straight to a
 // beat (?beat=recorder) and playing into it land on the same deck.
+//
+// What can kill you here: the air in the suit, until the breakers are in;
+// the steam in engineering; the cutter (cutter.js); and the clock at the end.
 
 const SUN = new THREE.Vector3(0.55, 0.22, -0.8).normalize();
 
@@ -44,13 +53,37 @@ const OPENINGS = [
 ];
 
 const SPOTS = {
-  spawn: { x: 6.4, z: -37, yaw: Math.PI / 2 },
   breakerA: { x: 5, z: 26, rot: Math.PI },
   breakerB: { x: 7, z: -6, rot: Math.PI },
   magsSeat: { x: -9.05, z: 1.6 },
   recorder: { x: 1.4, z: -50.3 },
   hatch: { x: 8.5, z: -37 },
   log: { x: -6.3, z: -33.95 },
+  clamp: { x: 12.4, z: -6.5 },
+};
+const SPAWNS = {
+  airlock: { x: 6.4, z: -37, yaw: Math.PI / 2 },
+  medbay: { x: -6.6, z: 0.6, yaw: -Math.PI / 2 },
+  bridge: { x: 1.2, z: -48.8, yaw: Math.PI },
+  cargo: { x: 11.4, z: -7.3, yaw: Math.PI / 2 },
+};
+// Air racks: single use, half a suit each. Then things worth picking up.
+const RACKS = [[1.36, 7.4, -Math.PI / 2], [3.4, -27.6, 0], [-8.6, 16.6, Math.PI / 2]];
+const LOOT = [
+  { x: -9.2, z: -31.2, salvage: 14, say: "Six pay packets, unopened" },
+  { x: -3, z: -33.4, salvage: 12, say: "A good watch, still running" },
+  { x: -10.4, z: -26, charge: 1, say: "Shock charge" },
+  { x: -7.8, z: -7.1, charge: 1, say: "Shock charge" },
+  { x: 14.6, z: -26.6, salvage: 16, say: "Reactor-grade fittings" },
+  { x: 6.6, z: 24.8, salvage: 12, say: "Copper, about four kilos" },
+  { x: -5.9, z: -45.2, salvage: 18, say: "The captain's sextant" },
+];
+const JETS = [[3.1, 15.6, 0], [5.2, 20.4, 1.3], [-4.6, 17.4, 2.2]];
+const DEATHS = {
+  air: ["Out of air", "Air racks have green lamps and refill half a suit. The crew deck is open to space and drains you four times as fast."],
+  steam: ["Scalded", "The jets in engineering come in bursts. Listen for the gap, then go."],
+  cutter: ["Cut open", "It hears running from eleven metres and sees a lit lamp from twelve. Crouch with C, kill the lamp with F, or spend a shock charge."],
+  time: ["Boarded", "Once the clamp is off you have about a minute. The way out is up the spine, second door on the right."],
 };
 
 const roomAt = (x, z) => ROOMS.find((r) => x >= r.x[0] && x <= r.x[1] && z >= r.z[0] && z <= r.z[1]);
@@ -63,7 +96,7 @@ function stutter(t, seed) {
 }
 
 export function createDerelict(ctx) {
-  const { renderer, input, ui, story, audio } = ctx;
+  const { renderer, input, ui, story, audio, game } = ctx;
   const flags = story.flags;
   const R = rng(2077);
 
@@ -79,22 +112,24 @@ export function createDerelict(ctx) {
   scene.add(sky);
 
   // ------------------------------------------------------------ materials
-  const finish = {
-    hull: panelTextures({ base: "#4b535a", seam: "#1b1f23", cells: 5, seed: 21 }),
-    dark: panelTextures({ base: "#2f363d", seam: "#12161a", cells: 6, seed: 22 }),
-    med: panelTextures({ base: "#9aa6aa", seam: "#3a4246", cells: 4, seed: 23 }),
-    deck: panelTextures({ base: "#3b4045", seam: "#15181b", cells: 3, seed: 24, stripes: true }),
-    ceil: panelTextures({ base: "#262b30", seam: "#0e1114", cells: 6, seed: 25 }),
-  };
-  const surf = (f, metal = 0.55) => new THREE.MeshStandardMaterial({ map: f.map, roughnessMap: f.rough, roughness: 0.92, metalness: metal });
   const MAT = {
-    hull: surf(finish.hull, 0.35), dark: surf(finish.dark, 0.45), med: surf(finish.med, 0.15),
-    deck: surf(finish.deck, 0.45), ceil: surf(finish.ceil, 0.35),
+    hull: surface("metal_plate_02", { color: "#93a096", metal: 0.2, rough: 1.5, bump: 1.4 }),
+    dark: surface("metal_plate_02", { color: "#6e7a82", metal: 0.25, rough: 1.4 }),
+    med: surface("metal_plate_02", { color: "#dfe6e3", metal: 0.05, rough: 1.5 }),
+    deck: surface("metal_plate", { color: "#83898b", metal: 0.5, rough: 0.9 }),
+    ceil: surface("metal_plate_02", { color: "#4d5356", metal: 0.2, rough: 1.8 }),
   };
-  const metal = K.std(0x3a4249, 0.5, 0.8);
-  const darkMetal = K.std(0x1c2024, 0.6, 0.7);
+  // the shell quads repeat every 3 m; the tread plate wants half that
+  for (const k of ["map", "normalMap", "roughnessMap"]) { MAT.deck[k] = MAT.deck[k].clone(); MAT.deck[k].repeat.set(2, 2); }
+  MAT.deck.metalnessMap = MAT.deck.roughnessMap;
+  const metal = surface("green_metal_rust", { color: "#7c868a", metal: 0.6, rough: 0.8 });
+  const darkMetal = surface("metal_plate_02", { color: "#3c4246", metal: 0.4, rough: 1.2 });
 
   // ---------------------------------------------------------------- shell
+  const B = createBuilder(scene), lamps = new Map();
+  const emis = (c, k) => { const key = c + k; if (!lamps.has(key)) lamps.set(key, new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(k * 0.5) })); return lamps.get(key); };
+  const L = linerMats({ emis }, { pad: "#a89f86", panel: "#878a7c", frame: "#4c524e", dirt: 1 });
+  const LM = linerMats({ emis }, { pad: "#d5d9d2", panel: "#c4cac5", frame: "#6d7674", dirt: 1 });
   const walls = [];
   const solid = (x0, x1, z0, z1) => walls.push({ minX: Math.min(x0, x1), maxX: Math.max(x0, x1), minZ: Math.min(z0, z1), maxZ: Math.max(z0, z1) });
   const quads = new Map();
@@ -131,18 +166,24 @@ export function createDerelict(ctx) {
       const block = (u0, u1) => u1 - u0 > 1e-3 && (s.axis === "x" ? solid(s.at - 0.15, s.at + 0.15, u0, u1) : solid(u0, u1, s.at - 0.15, s.at + 0.15));
       const holes = OPENINGS.filter((o) => o.axis === s.axis && Math.abs(o.at - s.at) < 1e-3 && o.c > s.span[0] && o.c < s.span[1]).sort((a, b) => a.c - b.c);
       let u = s.span[0], cu = s.span[0];
+      const dress = (a, b) => lineWall(B, room.finish === "med" ? LM : L, { axis: s.axis === "x" ? "z" : "x", line: s.at, into: s.n.x + s.n.z, a, b, h, mix: room.id === "crew" || room.id === "medbay" ? "quarters" : room.h > 4 ? "hold" : room.id === "bridge" ? "work" : "corridor", seed: room.id.length });
       for (const o of holes) {
         const u0 = o.c - o.w / 2, u1 = o.c + o.w / 2;
         rect(u, u0, 0, h);
+        dress(u, u0);
         rect(u0, u1, 0, o.y0);
         rect(u0, u1, o.y1, h);
         u = u1;
         if (o.door) { block(cu, u0); cu = u1; }
       }
       rect(u, s.span[1], 0, h);
+      dress(u, s.span[1]);
       block(cu, s.span[1]);
     }
   }
+  for (const r of ROOMS) lineCeiling(B, r.finish === "med" ? LM : L, { x0: r.x[0], x1: r.x[1], z0: r.z[0], z1: r.z[1], h: r.h, seed: r.id.length });
+  for (const o of OPENINGS) if (o.door) collar(B, L, { axis: o.axis === "x" ? "z" : "x", at: o.at, a: o.c - o.w / 2, b: o.c + o.w / 2, h: o.y1 }, { lamp: "#ff5a30" });
+  B.flush();
   for (const [mat, q] of quads) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(q.pos, 3));
@@ -154,8 +195,22 @@ export function createDerelict(ctx) {
   }
 
   // Place an object by its floor/wall origin; rot turns its +Z face.
-  const put = (o, x, y, z, rot = 0, parent = scene) => { o.position.set(x, y, z); o.rotation.y = rot; parent.add(o); return o; };
+  const put = (o, x, y, z, rot = 0, parent = scene) => {
+    o.position.set(x, y, z);
+    o.rotation.y = rot;
+    parent.add(o);
+    return o.userData.wall ? housed(o, L.frame) : o;
+  };
   const box = (w, h, d, mat, x, y, z, rot = 0) => put(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat), x, y, z, rot);
+  // a modelled prop on the deck; solid unless it sits on something
+  const stand = (name, x, z, rot = 0, { y = 0, solid: hard = y === 0, ...o } = {}) => {
+    const p = put(prop(name, o), x, y, z, rot);
+    if (hard) {
+      const c = Math.abs(Math.cos(rot)), n = Math.abs(Math.sin(rot)), hx = (p.size.x * c + p.size.z * n) / 2, hz = (p.size.x * n + p.size.z * c) / 2;
+      solid(x - hx, x + hx, z - hz, z + hz);
+    }
+    return p;
+  };
   const cyl = (r, len, mat, x, y, z, axis = "y", seg = 16) => {
     const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, seg), mat);
     if (axis === "x") m.rotation.z = Math.PI / 2;
@@ -169,10 +224,7 @@ export function createDerelict(ctx) {
   const jambMat = K.hazardMaterial(1, 5);
   for (const o of OPENINGS) {
     const along = (u, y, n, w, h, d, mat) => (o.axis === "x" ? box(d, h, w, mat, o.at, y, u) : box(w, h, d, mat, u, y, o.at));
-    if (o.door) {
-      for (const s of [-1, 1]) along(o.c + s * (o.w / 2 + 0.09), o.y1 / 2, 0, 0.18, o.y1, 0.46, jambMat);
-      along(o.c, o.y1 + 0.11, 0, o.w + 0.36, 0.22, 0.46, darkMetal);
-    } else {
+    if (!o.door) {
       along(o.c, o.y0 - 0.06, 0, o.w + 0.2, 0.12, 0.42, darkMetal);
       along(o.c, o.y1 + 0.06, 0, o.w + 0.2, 0.12, 0.42, darkMetal);
       for (const s of [-1, 1]) along(o.c + s * (o.w / 2 + 0.05), (o.y0 + o.y1) / 2, 0, 0.1, o.y1 - o.y0 + 0.2, 0.42, darkMetal);
@@ -242,7 +294,7 @@ export function createDerelict(ctx) {
   });
 
   // suit light: a shoulder lamp that lags the view a touch
-  const flash = new THREE.SpotLight(0xfff0dc, 0, 30, 0.46, 0.55, 1.5);
+  const flash = new THREE.SpotLight(0xfff0dc, 0, 34, 0.54, 0.7, 1.4);
   flash.map = K.cookieTexture();
   flash.castShadow = true;
   flash.shadow.mapSize.set(1024, 1024);
@@ -267,6 +319,7 @@ export function createDerelict(ctx) {
     s.shadow.bias = -0.0006;
     s.shadow.camera.near = 20;
     s.shadow.camera.far = 80;
+    s.shadow.autoUpdate = false;
     scene.add(s, s.target);
     return s;
   });
@@ -297,9 +350,6 @@ export function createDerelict(ctx) {
   const deckPlan = (x, y, z, rot, here) => {
     const s = K.screen(K.screenTexture("schem", { rooms: ROOMS.map((r) => [r.name === "SPINE" ? "" : r.name, r.x[0], r.x[1], r.z[0], r.z[1]]), here, color: "#6fe3ff" }), 1.5);
     put(s, x, y, z, rot);
-    const bez = box(1.62, 1.04, 0.05, darkMetal, x, y, z);
-    bez.rotation.y = rot;
-    bez.translateZ(-0.03);
     addScreen(s);
   };
   for (const [x, rot, kinds] of [[-3.3, 0, ["graph", "log"]], [3.3, 0, ["log", "graph"]]]) {
@@ -314,6 +364,10 @@ export function createDerelict(ctx) {
     d.screens.forEach((m) => addScreen(m));
     solid(s * 7, s * 6.2, -49.8, -47);
   }
+  stand("vintage_radio_transceiver", -6.4, -47.2, K.FACE.px, { y: 0.92, size: 0.55 });
+  stand("drawer_cabinet", 5.9, -43.4, Math.PI);
+  stand("plastic_monobloc_chair_01", -3.1, -50.9, 0.5, { tint: "#5a4a3c" });
+  stand("korean_fire_extinguisher_01", 1.6, -43.35, Math.PI, { solid: false });
   const chair = K.commandChair();
   put(chair, 0.3, 0, -46.9, Math.PI - 1.1);
   solid(-0.12, 0.72, -47.3, -46.5);
@@ -374,12 +428,15 @@ export function createDerelict(ctx) {
   const lockStatus = K.screen(K.screenTexture("warn", { title: "OUTER HATCH", big: "SEALED", small: "KESTREL // HARD DOCK", color: "#ffb347" }), 0.6);
   put(lockStatus, 8.47, 1.7, -35.6, -Math.PI / 2);
   addScreen(lockStatus, { battery: 0.55 });
-  for (const z of [-39.6, -34.4]) for (const x of [3.2, 4.2, 5.2, 6.2]) {
-    const locker = box(0.9, 2.1, 0.5, K.std(0x3e474e, 0.6, 0.6), x, 1.05, z + (z < -37 ? 0.15 : -0.15));
-    locker.castShadow = locker.receiveShadow = true;
-  }
-  solid(2.7, 6.7, -40, -39.1);
-  solid(2.7, 6.7, -34.9, -34);
+  for (const x of [3.3, 4.5, 5.7]) stand("worn_metal_rack", x, -39.6, 0, { solid: false });
+  stand("industrial_pastic_container", 3.3, -39.6, 0, { y: 0.42, size: 0.5 });
+  stand("metal_toolbox", 4.5, -39.6, 0.2, { y: 0.42 });
+  stand("plastic_crate_01", 5.7, -39.6, 0.1, { y: 0.42 });
+  stand("utility_box_02", 3.4, -34.35, Math.PI, { solid: false });
+  stand("utility_box_01", 4.6, -34.35, Math.PI, { solid: false });
+  stand("barrel_03", 6, -34.5, 1, { solid: false });
+  solid(2.7, 6.7, -40, -39.2);
+  solid(2.9, 6.4, -34.8, -34);
   const airSign = K.stencilSign("AIRLOCK 2", 1.2, { sub: "KESTREL DOCKED" });
   put(airSign, 1.57, 2.86, -37, K.FACE.nx);
   const wayA = K.stencilSign("BRIDGE", 1.25, { arrow: "right" });
@@ -388,15 +445,6 @@ export function createDerelict(ctx) {
   put(wayB, -1.57, 1.45, -37, K.FACE.px);
 
   // ------------------------------------------------------------ the spine
-  for (let z = -41.5; z < 11; z += 3.5) {
-    if (doorZ.some((d) => Math.abs(d - z) < 1.7)) continue;
-    for (const s of [-1, 1]) {
-      box(0.22, 3.2, 0.34, metal, s * 1.48, 1.6, z).castShadow = true;
-      solid(s * 1.6 - 0.15, s * 1.37, z - 0.17, z + 0.17);
-    }
-    box(3.2, 0.26, 0.34, metal, 0, 3.07, z);
-  }
-  for (const [x, r] of [[-1.22, 0.09], [1.22, 0.06], [-0.95, 0.05]]) cyl(r, 55, K.std(0x5b4a3a, 0.55, 0.7), x, 2.9 - r, -15.5, "z", 10).castShadow = true;
   for (const [z, rot] of [[-34.5, Math.PI], [-39.5, 0], [-20, Math.PI], [-5, Math.PI]]) put(K.floorArrow(1.1), 0, 0.02, z, rot);
   for (const [name, x, y, z, rot, sub] of [["CREW", -1.57, 1.85, -26.6, K.FACE.px], ["CARGO", 1.57, 1.85, -21.4, K.FACE.nx, "BREAKER B"], ["CARGO", 1.57, 1.85, -8.4, K.FACE.nx, "BREAKER B"], ["MEDBAY", -1.57, 1.85, -0.6, K.FACE.px], ["ENGINEERING", 0, 3.0, 11.97, Math.PI, "BREAKER A"]]) {
     put(K.stencilSign(name, 1.2, { sub }), x, y, z, rot);
@@ -414,15 +462,21 @@ export function createDerelict(ctx) {
     box(0.06, 2, 0.06, metal, -8.85, 1, z + 0.42);
     solid(-11, -8.8, z - 0.48, z + 0.48);
   }
-  box(1.6, 0.06, 0.9, metal, -6.2, 0.76, -27.6);
-  box(0.12, 0.74, 0.12, darkMetal, -6.2, 0.37, -27.6);
-  solid(-7, -5.4, -28.05, -27.15);
-  for (const x of [-10.4, -9.6, -8.8, -8]) box(0.75, 2.1, 0.45, K.std(0x47525a, 0.6, 0.55), x, 1.05, -22.25).castShadow = true;
-  solid(-10.8, -7.6, -22.5, -22);
+  stand("metal_office_desk", -6.2, -27.6, 0.1);
+  stand("modified_thermos", -6.6, -27.5, 0, { y: 0.79 });
+  stand("classic_laptop", -5.7, -27.6, 0.3, { y: 0.79, size: 0.45 });
+  stand("plastic_monobloc_chair_01", -6.4, -26.5, 2.9, { tint: "#8a4a24" });
+  // tipped over when the hull went, and never picked up
+  const fallen = stand("plastic_monobloc_chair_01", -4.2, -29.4, 0.7, { tint: "#8a4a24" });
+  fallen.rotation.x = Math.PI / 2;
+  fallen.position.y = 0.3;
+  for (const x of [-10.2, -8.9]) stand("drawer_cabinet", x, -22.35, Math.PI);
+  stand("electric_stove", -7.4, -22.45, Math.PI);
+  stand("vintage_microwave", -7.4, -22.4, Math.PI, { y: 0.86, size: 0.5 });
+  stand("metal_trash_can", -3.2, -22.6, 0, { parts: ["metal_trash_can_rust", "can_rust_handle_left", "can_rust_handle_right"] });
   const logScreen = K.screen(K.screenTexture("text", { title: "PERSONAL LOG // DK2", lines: ["ENTRY 0412", "Hale sealed Orren's section.", "He logged it as a fault.", "I watched him do it."], size: 22, color: "#ffb347" }), 0.8);
   put(logScreen, SPOTS.log.x, 1.55, SPOTS.log.z);
   addScreen(logScreen, { battery: 0.35 });
-  box(0.9, 0.62, 0.05, darkMetal, SPOTS.log.x, 1.55, -34);
 
   // ------------------------------------------------------------ cargo hold
   const conts = [
@@ -442,11 +496,8 @@ export function createDerelict(ctx) {
       solid(x - hx, x + hx, z - hz, z + hz);
     }
   });
-  box(14.4, 0.4, 0.5, K.std(0xa8861c, 0.55, 0.6), 8.8, 6.1, -17);
-  box(0.6, 0.5, 0.8, darkMetal, 7, 5.7, -17);
-  const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 2.2, 6), darkMetal);
-  put(hook, 7, 4.35, -17);
-  for (const z of [-27.5, -6.5]) box(14.4, 0.18, 0.4, metal, 8.8, 0.09, z);
+  stand("overhead_crane", 8.8, -17, 0, { y: 1.8, solid: false, parts: ["overhead_crane", "overhead_crane_winch"] });
+  for (const [n, x, z, r] of [["barrel_03", 2.4, -14.2, 0], ["barrel_03", 2.5, -13.4, 1], ["portable_generator", 5.6, -13.2, 0.5], ["hand_truck", 6.6, -21.6, 0.9], ["industrial_storage_cart", 7.4, -13.2, 1.2], ["cardboard_box_01", 14.9, -20.2, 0.4], ["cardboard_box_01", 14.6, -19.4, 1.3], ["old_military_crate", 13.6, -21.6, 0.3], ["propane_tank", 15.3, -8.4, 0], ["plastic_crate_03", 9.6, -21.4, 0.2]]) stand(n, x, z, r);
 
   // --------------------------------------------------------------- medbay
   const pods = [[-0.5, true], [-3.6, false], [-6.5, false]].map(([z, mags]) => {
@@ -467,7 +518,12 @@ export function createDerelict(ctx) {
   const vitals = K.screen(K.screenTexture("vitals", { color: "#6fe3ff" }), 0.9);
   put(vitals, -9.4, 1.85, 3.97, Math.PI);
   addScreen(vitals, { battery: 0.4 });
-  for (const x of [-11, -9.6, -8.2]) box(1.2, 1.9, 0.5, K.std(0xc9d2d4, 0.5, 0.2), x, 0.95, -7.7);
+  for (const x of [-11, -9.7]) stand("steel_frame_shelves_02", x, -7.6, Math.PI / 2, { solid: false });
+  stand("drawer_cabinet", -8.3, -7.7, 0, { solid: false });
+  for (const [x, y] of [[-11, 0.95], [-9.7, 0.95], [-9.5, 0.5]]) stand("medical_box", x, -7.55, 0.3, { y });
+  stand("metal_office_desk", -5, 3.4, Math.PI);
+  stand("medical_box", -5.4, 3.3, 0.4, { y: 0.79 });
+  stand("metal_stool_01", -7.7, 2.4, 0);
   solid(-11.6, -7.6, -8, -7.4);
   const cross = K.stencilSign("+ MEDBAY", 1.2, { color: "#ff6a5c", intensity: 0.7 });
   put(cross, -4.5, 2.5, -7.97);
@@ -475,7 +531,9 @@ export function createDerelict(ctx) {
   box(0.25, 0.32, 0.06, K.std(0x9fd8e8, 0.2, 0, { transparent: true, opacity: 0.6 }), -8.2, 1.7, 0.2);
 
   // ---------------------------------------------------------- engineering
-  const reactorMat = K.std(0x434c53, 0.45, 0.85);
+  const reactorMat = surface("blue_metal_plate", { color: "#b9c4c8", metal: 0.35, rough: 0.9 });
+  reactorMat.map.repeat.set(4, 2);
+  const pipeMat = surface("rusty_metal_02", { color: "#c9a07c", metal: 0.4, rough: 0.9 }), tankMat = surface("green_metal_rust", { color: "#c7793a", metal: 0.3, rough: 0.8 });
   cyl(1.7, 5.5, reactorMat, 0, 2.75, 19, "y", 28).castShadow = true;
   for (const y of [0.3, 1.6, 3.2, 4.9]) cyl(1.82, 0.18, darkMetal, 0, y, 19, "y", 28);
   const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.02, 0.04, 0.06), toneMapped: false });
@@ -492,12 +550,13 @@ export function createDerelict(ctx) {
   ringFloor.position.set(0, 0.01, 19);
   scene.add(ringFloor);
   for (const s of [-1, 1]) {
-    cyl(0.35, 7, K.std(0x6b5236, 0.5, 0.7), s * 4.6, 4.6, 19, "x", 14);
+    cyl(0.35, 7, pipeMat, s * 4.6, 4.6, 19, "x", 14);
     for (const z of [14.5, 23.5]) {
-      cyl(0.9, 3.4, K.std(0x3a464c, 0.5, 0.8), s * 7.8, 1.7, z, "y", 20).castShadow = true;
+      cyl(0.9, 3.4, tankMat, s * 7.8, 1.7, z, "y", 20).castShadow = true;
       solid(s * 7.8 - 0.95, s * 7.8 + 0.95, z - 0.95, z + 0.95);
     }
   }
+  for (const [n, x, z, r] of [["tool_cart", -7.6, 21, 1.4], ["portable_welding_cart", 7.9, 17.8, -1.2], ["barrel_03", -8.3, 12.8, 0], ["metal_tool_chest", 3.4, 25.4, Math.PI], ["utility_box_02", -2.4, 25.7, Math.PI], ["utility_box_01", -1.2, 25.7, Math.PI], ["worn_metal_rack", -6.9, 25.6, Math.PI]]) stand(n, x, z, r);
   const scram = K.screen(K.screenTexture("warn", { title: "REACTOR", big: "SCRAM", small: "CORE COLD // MANUAL RESET", color: "#ff5a4e" }), 1.2);
   const engDesk = K.consoleDesk(2.4, [K.screenTexture("graph", { title: "BUS A", color: "#ffb347", seed: 4 })], { color: "#ffb347", seed: 5 });
   put(engDesk, -4.6, 0, 22.6, Math.PI);
@@ -517,8 +576,87 @@ export function createDerelict(ctx) {
     breakers[id] = { panel: p, k: 0, at: new THREE.Vector3(s.x, 1.4, s.z).addScaledVector(fwd, 0.35), mark: new THREE.Vector3(s.x, 3.0, s.z).addScaledVector(fwd, 0.3) };
   }
 
+  // ------------------------------------------------- clamp, air, pickings
+  const clampBox = stand("utility_box_02", SPOTS.clamp.x, SPOTS.clamp.z + 0.1, Math.PI);
+  const clampWheel = new THREE.Group();
+  {
+    const red = surface("green_metal_rust", { color: "#d8321e", metal: 0.3, rough: 0.7 });
+    clampWheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.024, 10, 40), red));
+    for (let i = 0; i < 3; i++) { const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.48, 8), red); spoke.rotation.z = (i * Math.PI) / 3; clampWheel.add(spoke); }
+    clampWheel.add(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.22, 14).rotateX(Math.PI / 2).translate(0, 0, 0.08), metal));
+    put(clampWheel, SPOTS.clamp.x, 0.85, SPOTS.clamp.z - clampBox.size.z / 2 - 0.04);
+  }
+  put(K.stencilSign("DOCK CLAMP", 1.0, { sub: "MANUAL RELEASE", color: "#ffd27a" }), SPOTS.clamp.x, 1.75, -6.03, Math.PI);
+  const items = [];
+  const racks = RACKS.map(([x, z, rot], i) => {
+    const g = put(new THREE.Group(), x, 0, z, rot);
+    for (const k of [-0.2, 0.2]) { const b = prop("propane_tank", { size: 0.72, tint: "#e8efe8" }); b.position.set(k, 0.55, 0.05); g.add(b); }
+    for (const y of [0.52, 0.98]) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.05, 0.42), metal); bar.position.set(0, y, 0.03); if (y > 0.6) bar.scale.z = 0.12, bar.position.z = 0.24; g.add(bar); }
+    for (const k of [-0.42, 0.42]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.45, 0.05), metal); post.position.set(k, 0.72, -0.12); g.add(post); }
+    const sign = K.stencilSign("AIR", 0.6, { color: "#8dffb8", intensity: 1 });
+    sign.position.set(0, 1.5, 0);
+    const lampMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const led = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.03, 0.03), lampMat);
+    led.position.set(0, 1.28, 0.02);
+    g.add(sign, led);
+    const at = new THREE.Vector3(0, 1.0, 0.25).applyMatrix4(g.matrixWorld.compose(g.position, g.quaternion, g.scale));
+    const id = `rack${i}`;
+    items.push({ id, pos: at, label: "Refill the suit", when: () => !taken.has(id) && !state.air2, use() { taken.add(id); state.air = Math.min(game.loadout.air, state.air + game.loadout.air / 2); audio.sfx("air"); } });
+    return { id, lampMat };
+  });
+  const loot = LOOT.map((l, i) => {
+    const id = `loot${i}`;
+    const o = l.charge ? prop("vintage_radio_transceiver", { parts: ["transceiver_speaker"], size: 0.2 }) : prop(["metal_toolbox", "cardboard_box_01", "metal_tool_chest"][i % 3], { size: 0.4 });
+    if (l.charge) { o.clear(); o.add(new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.16, 6, 16).rotateZ(Math.PI / 2), surface("green_metal_rust", { color: "#4d6fb0", metal: 0.4 }))); o.children[0].position.y = 0.06; }
+    put(o, l.x, 0, l.z, i);
+    const tell = glow(l.charge ? 0x7cc4ff : 0xffb060, 0.5, 0.35);
+    put(tell, l.x, 0.35, l.z);
+    items.push({ id, pos: new THREE.Vector3(l.x, 0.3, l.z), label: l.charge ? "Take the shock charge" : "Take what's worth taking", range: 2.6, when: () => !taken.has(id), use() {
+      taken.add(id);
+      audio.sfx("pickup");
+      if (l.charge) state.charges += l.charge;
+      else game.run.salvage += l.salvage;
+      ui.toast(l.charge ? `${l.say}. You have ${state.charges}` : `${l.say}. Salvage, ${l.salvage}`, 2.4);
+    } });
+    return { id, o, tell };
+  });
+  // the ones who didn't reach the boats
+  for (const [x, z, rot, lean] of [[-7.4, -30.6, 0.8, 0], [13.4, -14, 2.2, 0], [-7.9, 24.2, -0.9, 0]]) {
+    const suit = rawCraft("z2"), b = new THREE.Box3().setFromObject(suit), k = 1.85 / (b.max.y - b.min.y), hold = new THREE.Group();
+    suit.scale.multiplyScalar(k);
+    suit.position.set((-(b.min.x + b.max.x) / 2) * k, -((b.min.y + b.max.y) / 2) * k, -b.min.z * k);
+    hold.add(suit);
+    hold.rotation.x = -Math.PI / 2 + lean;
+    put(new THREE.Group(), x, 0, z, rot).add(hold);
+  }
+  // doors with no power behind them: medbay and the bridge
+  const shutters = [["x", -1.6, -2, 1.6, 2.3], ["z", -43, 0, 2.4, 2.6]].map(([axis, at, c, w, h]) => {
+    const g = put(new THREE.Group(), axis === "x" ? at : c, 0, axis === "x" ? c : at, axis === "x" ? Math.PI / 2 : 0);
+    const leaves = [-1, 1].map((k) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w / 2, h, 0.09), MAT.dark);
+      m.position.set((k * w) / 4, h / 2, 0);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.1, h, 0.1), jambMat);
+      edge.position.x = -k * (w / 4 - 0.05);
+      m.add(edge);
+      g.add(m);
+      return { m, k };
+    });
+    const wall = axis === "x" ? { minX: at - 0.1, maxX: at + 0.1, minZ: c - w / 2, maxZ: c + w / 2 } : { minX: c - w / 2, maxX: c + w / 2, minZ: at - 0.1, maxZ: at + 0.1 };
+    return { leaves, w, wall, k: 0 };
+  });
+  const jets = JETS.map(([x, z, phase]) => {
+    const stub = put(prop("modular_industrial_pipes_01", { parts: ["pipe05"] }), x, 0, z, phase);
+    stub.position.y = 0.02;
+    const puffs = Array.from({ length: 16 }, (_, i) => {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0x9aa4a6, transparent: true, depthWrite: false, opacity: 0 }));
+      scene.add(s);
+      return { s, at: i / 16, spin: R() * 6 };
+    });
+    return { x, z, phase, on: false, flow: 0, puffs };
+  });
+
   // --------------------------------------------------------- loose debris
-  const kinds = ["paper", "paper", "panel", "tool", "mug", "pad", "helmet", "crate", "ring", "paper"];
+  const kinds = ["paper", "paper", "panel", "tool", "mug", "pad", "paper", "ring", "paper"];
   for (const room of ROOMS) {
     const area = (room.x[1] - room.x[0]) * (room.z[1] - room.z[0]);
     for (let i = 0; i < Math.min(26, area / 5); i++) {
@@ -551,21 +689,16 @@ export function createDerelict(ctx) {
   });
 
   // ----------------------------------------------------------------- Mags
-  const magsLook = { suit: "#3f4a57", accent: "#a8503a", visor: "#ff9a7a", seed: 7 };
-  const magsSeated = crewFigure({ ...magsLook, seated: true });
-  magsSeated.add(K.seatedLegs(magsLook.suit));
-  put(magsSeated, SPOTS.magsSeat.x, 0, SPOTS.magsSeat.z, K.FACE.px);
-  const magsStand = crewFigure(magsLook);
+  const magsSeated = person("mags", { act: "sit", seed: 7 });
+  put(magsSeated, SPOTS.magsSeat.x, 0.2, SPOTS.magsSeat.z, K.FACE.px);
+  const magsStand = person("mags", { act: "stand", seed: 7 });
   scene.add(magsStand);
-  // the kit vest glows for a lit station; in a dark wreck it reads as a lamp
-  for (const f of [magsSeated, magsStand]) f.traverse((o) => { if (o.material?.emissiveIntensity) o.material.emissiveIntensity = 0.04; });
-  const magsHead = new THREE.Vector3(SPOTS.magsSeat.x, 1.25, SPOTS.magsSeat.z);
+  const magsHead = new THREE.Vector3(SPOTS.magsSeat.x + 0.1, 1.35, SPOTS.magsSeat.z);
   const trail = [];
-  let stride = 0;
 
   // -------------------------------------------------------------- markers
   const markers = [0, 1].map(() => {
-    const m = objectiveMarker("#ffb347");
+    const m = objectiveMarker();
     m.traverse((o) => { if (o.material) { o.material.depthTest = false; o.renderOrder = 10; } });
     scene.add(m);
     return m;
@@ -576,19 +709,60 @@ export function createDerelict(ctx) {
   const walker = createWalker(ctx, camera, { walls, speed: 3.2 });
   const recorderAt = new THREE.Vector3(SPOTS.recorder.x, 1.1, SPOTS.recorder.z);
   const hatchAt = new THREE.Vector3(SPOTS.hatch.x - 0.3, 1.3, SPOTS.hatch.z);
-  walker.setItems([
-    { id: "breakerA", pos: breakers.breakerA.at, ev: "use:breakerA", label: "Close breaker A", when: () => !flags.breakerA },
-    { id: "breakerB", pos: breakers.breakerB.at, ev: "use:breakerB", label: "Close breaker B", when: () => !flags.breakerB },
+  const panel = createPanelUi(ui, input, audio);
+  const openPanel = (id) => () => panel.show(id, {
+    done() { breakers[id].bang = 1; story.emit(`use:${id}`); },
+    trip() { sparks.burst(breakers[id].at, 40, 3.5, "#ffd9a0", 0.6, 0.04, 3); sparkLight.position.copy(breakers[id].at); sparkLight.intensity = 12; for (const c of cutters) c.hear(breakers[id].at, 14); },
+  });
+  walker.setItems([...items,
+    { id: "breakerA", pos: breakers.breakerA.at, use: openPanel("breakerA"), label: "Open breaker box A", when: () => !flags.breakerA },
+    { id: "breakerB", pos: breakers.breakerB.at, use: openPanel("breakerB"), label: "Open breaker box B", when: () => !flags.breakerB },
     { id: "mags", pos: magsHead, ev: "talk:mags", label: "Talk to the survivor", range: 2.8, when: () => state.power && !flags.mags },
     { id: "recorder", pos: recorderAt, ev: "use:recorder", label: "Pull the flight recorder", when: () => flags.mags && !flags.recorder },
-    { id: "airlock", pos: hatchAt, ev: "use:airlock", label: "Cycle the airlock to the Kestrel", range: 2.8, when: () => !!flags.recorder },
+    { id: "clamp", pos: new THREE.Vector3(SPOTS.clamp.x, 0.95, SPOTS.clamp.z - 0.3), ev: "use:clamp", label: "Release the docking clamp", when: () => flags.recorder && !flags.clamp },
+    { id: "airlock", pos: hatchAt, ev: "use:airlock", label: "Cycle the airlock", range: 2.8, when: () => !!flags.clamp },
     { id: "log", pos: new THREE.Vector3(SPOTS.log.x, 1.55, SPOTS.log.z), ev: "use:log", label: "Read the personal log" },
   ]);
 
   // ----------------------------------------------------------------- state
   // powerT: seconds since both breakers closed (99 when jumped in, so the
   // stutter-on has already played out)
-  const state = { power: false, powerT: 0, alert: false, magsMode: "pod", podT: 0, o2: 0.64, t: 0 };
+  const state = { power: false, powerT: 0, alert: false, magsMode: "pod", podT: 0, t: 0, air: 150, charges: 1, suit: 100, hurtT: 9, left: 0, dead: false, low: 0 };
+  // what has been picked up, and what had been at the last checkpoint
+  const taken = new Set();
+  let kept = { taken: [], charges: 1 };
+
+  // Free floor on a 1.4 m grid, plus both sides of every door.
+  const free = (x, z) => roomAt(x, z) && !walls.some((w) => x > w.minX - 0.45 && x < w.maxX + 0.45 && z > w.minZ - 0.45 && z < w.maxZ + 0.45);
+  const spots = [];
+  for (const r of ROOMS) for (let x = r.x[0] + 0.7; x < r.x[1]; x += r.id === "spine" ? 0.9 : 1.4) for (let z = r.z[0] + 0.7; z < r.z[1]; z += 1.4) if (free(x, z)) spots.push([x, z]);
+  for (const o of OPENINGS) if (o.door) for (const k of [-0.9, 0, 0.9]) spots.push(o.axis === "x" ? [o.at + k, o.c] : [o.c, o.at + k]);
+  const nodes = buildGraph(spots, walls, 0.36, 2.2);
+  const cutters = [0, 1].map(() => createCutter({
+    scene, walls, nodes, rng: R, sparks, audio,
+    player: { get pos() { return walker.pos; }, get lamp() { return lampOn; }, get crouched() { return walker.crouched; } },
+    on: {
+      seen() { game.run.stats.seen++; },
+      hit(amount, from) { hurt(amount, "cutter"); walker.shove((walker.pos.x - from.x) * 5, (walker.pos.z - from.z) * 5); },
+    },
+  }));
+  for (const c of cutters) c.show(false);
+
+  function hurt(amount, cause) {
+    if (state.dead || !game.playing) return;
+    const n = amount * game.rules.damage;
+    state.suit -= n;
+    state.hurtT = 0;
+    if (cause === "cutter") audio.sfx("hit");
+    if (state.suit <= 0) die(cause);
+  }
+  function die(cause) {
+    if (state.dead || !game.playing) return;
+    state.dead = true;
+    walker.frozen = true;
+    panel.close();
+    game.fail(...DEATHS[cause]);
+  }
 
   function sync(instant) {
     for (const [id, b] of Object.entries(breakers)) {
@@ -600,7 +774,7 @@ export function createDerelict(ctx) {
     if (power && !state.power) { state.power = true; state.powerT = instant ? 99 : 0; }
     if (flags.recorder && !state.alert) {
       state.alert = true;
-      audio.sfx("alarm");
+      if (!instant) audio.sfx("alarm");
     }
     if (flags.recorder) recorder.visible = false;
     const mode = !state.power ? "pod" : flags.mags ? "follow" : "seated";
@@ -612,7 +786,7 @@ export function createDerelict(ctx) {
           const y = walker.yaw;
           magsStand.position.set(walker.pos.x - Math.sin(y) * 2.2 - Math.cos(y) * 1.1, 0, walker.pos.z - Math.cos(y) * 2.2 + Math.sin(y) * 1.1);
           if (!roomAt(magsStand.position.x, magsStand.position.z)) magsStand.position.set(walker.pos.x, 0, walker.pos.z);
-        } else magsStand.position.set(SPOTS.magsSeat.x + 0.5, 0, SPOTS.magsSeat.z);
+        } else magsStand.position.set(SPOTS.magsSeat.x + 0.8, 0, SPOTS.magsSeat.z);
         magsStand.rotation.y = walker.yaw + Math.PI;
       }
       state.magsMode = mode;
@@ -622,21 +796,74 @@ export function createDerelict(ctx) {
     magsStand.visible = mode === "follow";
   }
 
+  const el = {};
+  let frame = 0;
   function hud() {
-    ui.hud.innerHTML = `<div class="bars"><div class="bar">SUIT O2<i><s data-o2></s></i></div><div class="bar">DECK POWER<i><s data-pw style="--c:#ffb347"></s></i></div></div><div class="readout mono" data-ro></div>`;
+    ui.hud.innerHTML = `<div class="hurt"></div><div class="dimair"></div><div class="seen"><s></s></div><div class="timer" hidden></div>
+      <div class="foot"><div>Air<span data-air></span><i><s data-airbar></s></i></div><div>Suit<span data-suit></span><i><s data-suitbar></s></i></div><div data-chargerow>Shock charges<span data-charge></span></div></div>`;
+    for (const [k, q] of Object.entries({ hurt: ".hurt", dim: ".dimair", seen: ".seen", seenBar: ".seen s", timer: ".timer", air: "[data-air]", airBar: "[data-airbar]", suit: "[data-suit]", suitBar: "[data-suitbar]", charge: "[data-charge]", chargeRow: "[data-chargerow]" })) el[k] = ui.hud.querySelector(q);
   }
-  let hudT = 0;
-  function updateHud(dt) {
-    if ((hudT -= dt) > 0) return;
-    hudT = 0.25;
-    const o2 = ui.hud.querySelector("[data-o2]");
-    if (!o2) return;
-    o2.style.width = `${(state.o2 * 100).toFixed(0)}%`;
-    o2.style.setProperty("--c", state.o2 < 0.3 ? "#ff5a4e" : "#6fe3ff");
-    const pw = (flags.breakerA ? 0.5 : 0) + (flags.breakerB ? 0.5 : 0);
-    ui.hud.querySelector("[data-pw]").style.width = `${pw * 100}%`;
-    const room = roomAt(walker.pos.x, walker.pos.z);
-    ui.hud.querySelector("[data-ro]").textContent = `BLACKBIRD // DECK 2\n${room ? room.name : ""}\n${state.alert ? "CONTACTS CLOSING" : state.power ? "LIFE SUPPORT ONLINE" : "MAIN POWER OFFLINE"}`;
+  const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const set = (n, k, v) => { if (n[k] !== v) n[k] = v; };
+  function updateHud() {
+    const max = game.loadout.air, a = Math.max(0, state.air);
+    set(el.air, "textContent", state.breathing ? "Holding" : clock(a));
+    el.airBar.style.width = `${(100 * a) / max}%`;
+    el.airBar.style.setProperty("--c", a < 30 ? "var(--red)" : "var(--paper)");
+    set(el.suit, "textContent", `${Math.max(0, Math.round(state.suit))}%`);
+    el.suitBar.style.width = `${Math.max(0, state.suit)}%`;
+    el.suitBar.style.setProperty("--c", state.suit < 50 ? "var(--red)" : "var(--paper)");
+    set(el.charge, "textContent", `${state.charges}`);
+    set(el.chargeRow, "hidden", !flags.breakerA || !flags.breakerB);
+    el.hurt.style.opacity = Math.max(0, 0.9 - state.hurtT * 1.2) + (state.suit < 50 ? 0.25 : 0);
+    el.dim.style.opacity = a < 25 ? (1 - a / 25) * 0.95 : 0;
+    const seen = Math.max(0, ...cutters.map((c) => (c.active && c.state !== "stunned" ? c.aware : 0)));
+    el.seen.style.opacity = seen > 0.03 ? 1 : 0;
+    el.seenBar.style.width = `${seen * 100}%`;
+    set(el.timer, "hidden", !state.left);
+    if (state.left) set(el.timer, "textContent", clock(Math.ceil(state.left)));
+  }
+
+  // Air, steam, the clock and the drones: everything that wants you dead.
+  function survive(dt) {
+    if (state.dead || !game.playing) return;
+    const room = roomAt(walker.pos.x, walker.pos.z), calm = ui.talking;
+    state.hurtT += dt;
+    if (state.hurtT > 5) state.suit = Math.min(100, state.suit + dt * 6);
+    const holed = room?.id === "crew";
+    state.breathing = state.power && !holed && !flags.clamp;
+    if (state.breathing) state.air = Math.min(game.loadout.air, state.air + dt * 1.5);
+    else if (!calm) state.air -= dt * game.rules.air * (holed ? 4 : flags.clamp ? 1.6 : 1);
+    if (holed && !state.warned) { state.warned = true; ui.toast("Hull breach. Air is going four times as fast", 3); }
+    if (state.air < 30 && !state.breathing && (state.low -= dt) <= 0) { state.low = Math.max(1, state.air / 8); audio.sfx("lock"); }
+    if (state.air <= 0) { die("air"); return; }
+    if (state.left && !calm && (state.left -= dt) <= 0) { state.left = 0; die("time"); return; }
+
+    for (const j of jets) {
+      const k = (state.t + j.phase * 1.7) % 4.2, on = k < 1.9;
+      if (on && !j.on && Math.hypot(j.x - walker.pos.x, j.z - walker.pos.z) < 12) audio.sfx("steam");
+      j.on = on;
+      if (!on) continue;
+      if (Math.hypot(j.x - walker.pos.x, j.z - walker.pos.z) < 1.05) hurt(dt * 55, "steam");
+    }
+
+    let near = 0;
+    for (const c of cutters) {
+      if (!c.active) continue;
+      if (!calm && !panel.open) { c.hear(walker.pos, walker.noise); }
+      if (!calm) c.update(dt);
+      near = Math.max(near, c.state === "stunned" ? 0 : c.near);
+    }
+    audio.set("cutter", near);
+    audio.set("threat", cutters.some((c) => c.active && c.state === "chase") ? 1 : 0);
+    if (input.hit("Mouse0") && state.power && !panel.open && !calm) shock();
+  }
+  function shock() {
+    if (!state.charges) { ui.toast("No charges left"); return; }
+    const hit = cutters.filter((c) => c.active && c.state !== "stunned").map((c) => [c, c.pos.distanceTo(walker.pos)]).sort((a, b) => a[1] - b[1])[0];
+    if (!hit || hit[1] > 6) { ui.toast("Nothing close enough"); return; }
+    state.charges--;
+    hit[0].shock();
   }
 
   // ------------------------------------------------------------------ loop
@@ -656,7 +883,34 @@ export function createDerelict(ctx) {
   function update(dt) {
     const t = (state.t += dt);
     sync(false);
+    walker.frozen = panel.open || state.dead;
+    panel.update();
     walker.update(dt);
+    survive(dt);
+    for (const j of jets) {
+      j.flow += ((j.on ? 1 : 0) - j.flow) * Math.min(1, dt * 6);
+      for (const p of j.puffs) {
+        if ((p.at += dt * 1.5) > 1) p.at -= 1;
+        const a = p.at, sway = Math.sin(p.spin + a * 4) * a * 0.5;
+        p.s.position.set(j.x + sway, 0.3 + a * 3.4, j.z + Math.cos(p.spin + a * 3) * a * 0.5);
+        p.s.scale.setScalar(0.35 + a * 2.3);
+        p.s.material.opacity = j.flow * (1 - a) * Math.min(1, a * 8) * 0.34;
+        p.s.visible = j.flow > 0.02;
+      }
+    }
+    for (const r of racks) r.lampMat.color.set(taken.has(r.id) ? "#2a0a06" : "#8dffb8");
+    for (const l of loot) l.o.visible = l.tell.visible = !taken.has(l.id);
+    for (const d of shutters) {
+      const want = state.power && state.powerT > 1.5 ? 1 : 0;
+      if (want && d.k === 0) audio.sfx("door");
+      d.k += (want - d.k) * Math.min(1, dt * 3);
+      if (Math.abs(want - d.k) < 0.002) d.k = want;
+      for (const { m, k } of d.leaves) m.position.x = k * (d.w / 4 + d.k * (d.w / 2 - 0.12));
+      const at = walls.indexOf(d.wall);
+      if (want && at >= 0) walls.splice(at, 1);
+      if (!want && at < 0) walls.push(d.wall);
+    }
+    clampWheel.rotation.z += (flags.clamp ? 1 : 0) * dt * Math.max(0, 6 - (state.clampT = (state.clampT || 0) + (flags.clamp ? dt : 0)) * 4);
 
     if (state.power) state.powerT += dt;
     const powerLvl = state.power ? Math.min(1, state.powerT / 3) : 0;
@@ -678,6 +932,7 @@ export function createDerelict(ctx) {
       const k = state.power ? stutter(state.powerT - 1 - s.cue, s.seed) : 0;
       s.mesh.material.color.setScalar(Math.max(k, s.battery * (0.85 + 0.15 * Math.sin(t * 3 + s.seed))));
     }
+    for (const m of lamps.values()) m.color.copy(m.userData.lit ??= m.color.clone()).multiplyScalar(0.08 + 0.92 * powerLvl);
     scene.environmentIntensity = 0.02 + powerLvl * 0.09;
     scene.fog.density = 0.045 - powerLvl * 0.02;
     coreMat.color.setRGB(0.02 + powerLvl * 0.1, 0.04 + powerLvl * 0.5, 0.06 + powerLvl * 1.4);
@@ -692,11 +947,8 @@ export function createDerelict(ctx) {
     magsPod.glowMat.color.setRGB(0.05 * beat, 0.75 * beat, 0.65 * beat);
     podLight.intensity = 2.5 * beat;
 
-    // suit O2 drains until life support is back
-    state.o2 = state.power ? Math.min(1, state.o2 + dt * 0.05) : Math.max(0.2, state.o2 - dt * 0.0035);
-
     // suit light
-    if (input.hit("KeyF")) { lampOn = !lampOn; audio.sfx("blip"); }
+    if (!panel.open && input.hit("KeyF")) { lampOn = !lampOn; audio.sfx("blip"); }
     const lampWant = lampOn ? (state.power ? 0.3 : 1) : 0;
     lamp += (lampWant - lamp) * (1 - Math.exp(-dt * 8));
     camera.getWorldDirection(camFwd);
@@ -705,7 +957,7 @@ export function createDerelict(ctx) {
     flash.position.copy(camera.position).addScaledVector(right, 0.22).y -= 0.22;
     flash.target.position.copy(flash.position).addScaledVector(aim, 6);
     const reach = rayReach(camera.position, aim);
-    flash.intensity = 40 * lamp * Math.min(1, Math.max(0.08, (reach / 2.4) ** 2));
+    flash.intensity = 75 * lamp * Math.min(1, Math.max(0.08, (reach / 2.4) ** 2));
     dust.uniforms.uTime.value = t;
     dust.uniforms.uCam.value.copy(camera.position);
     dust.uniforms.uBeam.value = lamp;
@@ -730,8 +982,8 @@ export function createDerelict(ctx) {
     sparks.update(dt);
 
     // Mags
+    magsSeated.talking = magsStand.talking = ui.speaker === "mags";
     magsSeated.tick(t);
-    if (state.magsMode === "seated") magsSeated.face(walker.pos);
     if (state.magsMode === "follow") followMags(dt, t);
 
     // markers
@@ -739,6 +991,7 @@ export function createDerelict(ctx) {
     if (target === "breakers") for (const [id, b] of Object.entries(breakers)) { if (!flags[id]) marks.push(b.mark); }
     if (target === "mags" && state.power && !flags.mags) marks.push(magsHead.clone().setY(2.1));
     if (target === "recorder" && !flags.recorder) marks.push(recorderAt.clone().setY(1.55));
+    if (target === "clamp") marks.push(tmp.set(SPOTS.clamp.x, 1.45, SPOTS.clamp.z - 0.35).clone());
     if (target === "airlock") marks.push(hatchAt.clone().setY(2.55));
     markers.forEach((m, i) => {
       m.visible = !!marks[i];
@@ -746,8 +999,9 @@ export function createDerelict(ctx) {
     });
 
     sky.tick(t);
+    if (frame++ % 6 === 0) for (const s of sunlight) s.shadow.needsUpdate = true;
     rled.material.color.setRGB(Math.sin(t * 6) > 0 ? 3 : 0.2, 0.5, 0.1);
-    updateHud(dt);
+    updateHud();
   }
 
   // Distance along the beam to the first wall, floor or ceiling, so the suit
@@ -787,7 +1041,6 @@ export function createDerelict(ctx) {
     if (trail.length > 3000) trail.shift();
     const m = magsStand.position;
     const gap = Math.hypot(p.x - m.x, p.z - m.z);
-    let moving = 0;
     while (trail.length > 1 && Math.hypot(trail[0].x - m.x, trail[0].z - m.z) < 0.35) trail.shift();
     if (gap > 1.7 && trail.length) {
       const to = trail[0];
@@ -795,25 +1048,29 @@ export function createDerelict(ctx) {
       const sp = Math.min(gap > 6 ? 5 : 3.1, d / dt);
       m.x += (dx / d) * sp * dt;
       m.z += (dz / d) * sp * dt;
-      moving = 1;
       magsStand.face(tmp.set(m.x + dx, 0, m.z + dz));
     } else magsStand.face(p);
-    stride += dt * 7 * moving;
-    const sw = Math.sin(stride) * 0.38 * moving;
-    magsStand.children[0].rotation.x = sw;
-    magsStand.children[1].rotation.x = -sw;
     magsStand.tick(t);
-    magsStand.children[2].position.y += Math.abs(Math.sin(stride)) * 0.03 * moving;
   }
 
   return {
     scene,
     camera,
     walker,
-    look: { bloom: [0.85, 0.55, 0.72], exposure: 1.05 },
-    enter() {
-      const s = SPOTS.spawn;
+    look: { bloom: [0.45, 0.5, 0.9], exposure: 1.1 },
+    debug: { state, cutters, breakers, taken, spots: SPOTS, nodes, panel },
+    enter(spawn) {
+      const s = SPAWNS[spawn] || SPAWNS.airlock;
       walker.place(s, s.yaw);
+      walker.frozen = false;
+      panel.close();
+      // a fresh visit to the wreck forgets what an earlier one carried off
+      if (!flags.breakerA && !flags.breakerB) kept = { taken: [], charges: 1 };
+      taken.clear();
+      for (const id of kept.taken) taken.add(id);
+      Object.assign(state, { charges: kept.charges, air: game.loadout.air, suit: 100, hurtT: 9, left: 0, dead: false, low: 0, warned: false, clampT: flags.clamp ? 9 : 0 });
+      sparks.clear?.();
+      for (const c of cutters) c.show(false);
       camera.position.set(s.x, 1.62, s.z);
       camera.rotation.set(0, s.yaw, 0, "YXZ");
       camera.updateMatrixWorld();
@@ -826,16 +1083,27 @@ export function createDerelict(ctx) {
       lamp = state.power ? 0.3 : 1;
       hud();
       ui.reticle(true);
-      if (!state.power) ui.toast("F toggles suit light", 4);
     },
     exit() {
+      panel.close();
       ui.reticle(false);
       ui.prompt(null);
+      audio.set("cutter", 0);
+      audio.set("threat", 0);
     },
     update,
-    onBeat(beat) {
+    onBeat(beat, id) {
       target = beat.target || null;
       sync(false);
+      kept = { taken: [...taken], charges: state.charges };
+      const [one, two] = cutters, far = (a, b) => (walker.pos.distanceTo(tmp.set(a[0], 0, a[1])) > walker.pos.distanceTo(tmp.set(b[0], 0, b[1])) ? a : b);
+      if (id === "power") for (const c of cutters) c.show(false);
+      else if (!one.active) one.place(...far([0, -40.5], [0, 14]));
+      if (id === "escape") {
+        state.left = 60 * game.rules.cadence;
+        two.place(0, -41);
+        two.chaseFrom({ x: 0, z: -24 });
+      } else two.show(false);
     },
   };
 }

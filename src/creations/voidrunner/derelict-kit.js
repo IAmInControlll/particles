@@ -1,4 +1,6 @@
+import { surface } from "./models.js";
 import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { canvasTexture, rng, glow, lightCone } from "./kit.js";
 
 // Textures, materials and props that only the Blackbird interior uses.
@@ -76,6 +78,7 @@ export function stencilSign(text, width, { arrow, color = "#b9ffd6", sub, intens
     new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false, color: new THREE.Color(intensity, intensity, intensity) }),
   );
   m.renderOrder = 2;
+  m.userData.wall = true;
   return m;
 }
 
@@ -247,7 +250,9 @@ export function screenTexture(kind, { seed = 1, color = "#6fe3ff", ...o } = {}) 
 
 // Unlit display; the mode scales material.color to boot or kill it.
 export function screen(tex, w, h = (w * SCREEN_H) / SCREEN_W) {
-  return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: 0x000000 }));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: 0x000000 }));
+  m.userData.wall = true;
+  return m;
 }
 
 // ------------------------------------------------------------- surfaces
@@ -400,12 +405,12 @@ export function beacon() {
 // Wall breaker cabinet with a throw lever. set(k): 0 open, 1 closed.
 export function breakerPanel(label) {
   const g = new THREE.Group();
-  const dark = std(0x23282d, 0.55, 0.75);
+  const dark = surface("green_metal_rust", { color: "#5d6a5c", tile: 1.2, metal: 0.4 });
   const frame = new THREE.Mesh(new THREE.BoxGeometry(1.36, 1.86, 0.06), hazardMaterial(3, 4));
   frame.position.set(0, 1.4, 0.03);
   const cab = new THREE.Mesh(new THREE.BoxGeometry(1.14, 1.64, 0.24), dark);
   cab.position.set(0, 1.4, 0.12);
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.9, 0.03), std(0x596268, 0.4, 0.85));
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.9, 0.03), surface("rusty_metal_02", { color: "#c8c4bb", metal: 0.6 }));
   plate.position.set(-0.18, 1.3, 0.25);
   const slot = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.62, 0.035), std(0x050607, 0.9, 0.1));
   slot.position.set(-0.18, 1.3, 0.255);
@@ -446,7 +451,7 @@ export function breakerPanel(label) {
 // Sloped console desk; returns the screens so the caller can register them.
 export function consoleDesk(w, screens = [], { color = "#6fe3ff", seed = 1, back = true } = {}) {
   const g = new THREE.Group();
-  const body = std(0x2a3036, 0.5, 0.75);
+  const body = surface("green_metal_rust", { color: "#6a7470", metal: 0.4, rough: 0.8 });
   const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.78, 0.5), body);
   base.position.set(0, 0.39, -0.1);
   const top = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.06, 0.62), body);
@@ -476,60 +481,78 @@ export function consoleDesk(w, screens = [], { color = "#6fe3ff", seed = 1, back
 
 export function commandChair() {
   const g = new THREE.Group();
-  const shell = std(0x1f2428, 0.5, 0.7);
-  const pad = std(0x3a2a22, 0.85, 0.05);
+  const soft = (w, h, d) => new RoundedBoxGeometry(w, h, d, 4, Math.min(w, h, d) * 0.42);
+  const shell = surface("green_metal_rust", { color: "#5b6466", tile: 1, metal: 0.5 });
+  const pad = std(0x6b3a22, 0.7, 0);
   const add = (geo, mat, x, y, z, rx = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.rotation.x = rx; g.add(m); return m; };
   add(new THREE.CylinderGeometry(0.34, 0.5, 0.12, 20), shell, 0, 0.06, 0);
   add(new THREE.CylinderGeometry(0.09, 0.11, 0.42, 12), shell, 0, 0.3, 0);
-  add(new THREE.BoxGeometry(0.74, 0.12, 0.72), shell, 0, 0.52, 0);
-  add(new THREE.BoxGeometry(0.6, 0.1, 0.58), pad, 0, 0.6, 0.02);
-  add(new THREE.BoxGeometry(0.74, 1.15, 0.12), shell, 0, 1.1, -0.36, -0.14);
-  add(new THREE.BoxGeometry(0.58, 0.95, 0.08), pad, 0, 1.08, -0.28, -0.14);
-  add(new THREE.BoxGeometry(0.36, 0.22, 0.1), pad, 0, 1.72, -0.4, -0.14);
+  add(soft(0.74, 0.12, 0.72), shell, 0, 0.52, 0);
+  add(soft(0.6, 0.1, 0.58), pad, 0, 0.6, 0.02);
+  add(soft(0.74, 1.15, 0.12), shell, 0, 1.1, -0.36, -0.14);
+  add(soft(0.58, 0.95, 0.08), pad, 0, 1.08, -0.28, -0.14);
+  add(soft(0.36, 0.22, 0.1), pad, 0, 1.72, -0.4, -0.14);
   for (const s of [-1, 1]) {
-    add(new THREE.BoxGeometry(0.14, 0.1, 0.66), shell, s * 0.46, 0.84, 0.02);
-    add(new THREE.BoxGeometry(0.1, 0.3, 0.1), shell, s * 0.46, 0.67, -0.2);
+    add(soft(0.14, 0.1, 0.66), shell, s * 0.46, 0.84, 0.02);
+    add(soft(0.1, 0.3, 0.1), shell, s * 0.46, 0.67, -0.2);
   }
   return g;
 }
 
 // Cryo pod tilted back on a plinth, lid swung open; the unit Mags slept in.
+// A pressed-steel tub with a padded liner, gas bottles down one side, and a
+// glazed lid in a gasketed frame.
 export function cryoPod() {
-  const g = new THREE.Group();
-  const shell = std(0x39424a, 0.45, 0.8);
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.5, 1.5), shell);
-  plinth.position.y = 0.25;
-  const tilt = new THREE.Group();
+  const g = new THREE.Group(), tilt = new THREE.Group();
+  const shell = std(0xb9c4c1, 0.42, 0.25);
+  const dark = std(0x39424a, 0.5, 0.5);
+  const pad = std(0xb7c4c2, 0.9, 0);
+  const add = (geo, mat, x, y, z, to = tilt) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); to.add(m); return m; };
+  const round = (w, h, d, r) => new RoundedBoxGeometry(w, h, d, 4, r);
+  add(round(1.25, 0.34, 1.5, 0.05), shell, 0, 0.17, 0, g);
+  add(new THREE.BoxGeometry(1.0, 0.3, 0.7), dark, 0, 0.45, -0.25, g);
+  for (const s of [-1, 1]) add(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 12), dark, s * 0.42, 0.75, -0.55, g).rotation.x = -0.3;
   tilt.position.set(0, 0.55, -0.1);
-  tilt.rotation.x = -0.5;
-  const tub = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 1.5, 6, 20), shell);
-  tub.scale.z = 0.55;
-  tub.position.y = 1.15;
+  tilt.rotation.x = -0.42;
+  // the tub: back, two walls, head and foot, so it is hollow
+  add(round(1.08, 2.15, 0.1, 0.04), shell, 0, 1.1, 0);
+  for (const s of [-1, 1]) add(round(0.1, 2.15, 0.42, 0.04), shell, s * 0.5, 1.1, 0.2);
+  for (const y of [0.05, 2.15]) add(round(1.08, 0.12, 0.42, 0.04), shell, 0, y, 0.2);
+  // liner: three quilted pads and a headrest
+  for (const [y, h] of [[0.42, 0.62], [1.06, 0.6], [1.62, 0.44]]) add(round(0.8, h - 0.03, 0.12, 0.05), pad, 0, y, 0.09);
+  add(round(0.44, 0.22, 0.14, 0.06), pad, 0, 1.96, 0.12);
+  for (const y of [0.75, 1.36]) add(new THREE.BoxGeometry(0.84, 0.05, 0.02), std(0x3a3f42, 0.8, 0.1), 0, y, 0.165);
+  // light tubes inside the rim
   const bedMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.7, 0.6), toneMapped: false });
-  const bed = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 1.4, 4, 16), bedMat);
-  bed.scale.z = 0.12;
-  bed.position.set(0, 1.15, 0.27);
-  const lid = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.5, 1.5, 6, 20),
-    new THREE.MeshPhysicalMaterial({ color: 0xbfe9ff, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }),
-  );
-  lid.scale.z = 0.5;
+  for (const s of [-1, 1]) add(new THREE.CylinderGeometry(0.012, 0.012, 1.8, 8), bedMat, s * 0.43, 1.1, 0.33);
+  // bottles, regulator and a hose loop on the outside
+  for (const y of [0.55, 1.35]) add(new THREE.CapsuleGeometry(0.085, 0.46, 6, 18), surface("green_metal_rust", { color: "#d9e2de", tile: 0.8, metal: 0.4 }), 0.66, y, 0.12);
+  for (const y of [0.4, 0.7, 1.2, 1.5]) add(new THREE.TorusGeometry(0.09, 0.012, 6, 20), dark, 0.66, y, 0.12).rotation.x = Math.PI / 2;
+  add(new THREE.TorusGeometry(0.2, 0.018, 8, 24, Math.PI), std(0x15181a, 0.8, 0), 0.6, 1.72, 0.12);
+  add(round(0.2, 0.3, 0.08, 0.02), dark, -0.6, 1.2, 0.2);
+  const face = screen(screenTexture("vitals", { color: "#6fe3ff" }), 0.15);
+  face.position.set(-0.66, 1.2, 0.2);
+  face.rotation.y = -Math.PI / 2;
+  tilt.add(face);
+  // lid: a steel frame round one pane, hinged down the left side
   const hinge = new THREE.Group();
-  hinge.position.set(-0.55, 1.15, 0.2);
-  hinge.rotation.y = -1.15;
-  lid.position.set(0.55, 0, 0.12);
-  hinge.add(lid);
-  const fr = frost(0.9, 1.7);
-  fr.position.set(0.55, 0, 0.4);
+  hinge.position.set(-0.54, 1.1, 0.44);
+  for (const s of [-1, 1]) add(round(0.09, 2.15, 0.09, 0.03), shell, 0.54 + s * 0.495, 0, 0, hinge);
+  for (const y of [-1.03, 1.03]) add(round(1.08, 0.09, 0.09, 0.03), shell, 0.54, y, 0, hinge);
+  add(new THREE.BoxGeometry(0.92, 1.98, 0.02), new THREE.MeshStandardMaterial({ color: 0xbfe9ff, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.16, depthWrite: false }), 0.54, 0, 0, hinge);
+  add(new THREE.CapsuleGeometry(0.02, 0.3, 4, 10), dark, 0.98, 0, 0.09, hinge);
+  for (const y of [-0.8, 0.8]) add(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 12), dark, 0, y, -0.02, hinge);
+  const fr = frost(0.85, 1.7);
+  fr.position.set(0.54, 0, 0.02);
   hinge.add(fr);
-  tilt.add(tub, bed, hinge);
-  const haloG = glow(0x2cf0d8, 2.6, 0.35);
-  haloG.position.set(0, 1.5, 0.5);
-  g.add(plinth, tilt, haloG);
+  tilt.add(hinge);
+  const haloG = glow(0x2cf0d8, 1.6, 0.12);
+  haloG.position.set(0, 1.4, 0.5);
+  g.add(tilt, haloG);
   g.glowMat = bedMat;
   g.halo = haloG;
   // open(k): 0 sealed (lid down, frosted over), 1 swung wide
-  g.open = (k) => { hinge.rotation.y = -1.15 * k; };
+  g.open = (k) => { hinge.rotation.y = -1.75 * k; };
   return g;
 }
 
@@ -539,29 +562,11 @@ export function medBed() {
   const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
   add(new THREE.CylinderGeometry(0.16, 0.3, 0.44, 14), frame, 0, 0.22, 0);
   add(new THREE.BoxGeometry(0.95, 0.08, 2.05), frame, 0, 0.48, 0);
-  add(new THREE.BoxGeometry(0.86, 0.12, 1.95), std(0xb9c3c7, 0.9, 0), 0, 0.58, 0);
-  add(new THREE.BoxGeometry(0.6, 0.1, 0.36), std(0xdfe6e8, 0.95, 0), 0, 0.68, -0.72);
+  add(new RoundedBoxGeometry(0.86, 0.14, 1.95, 4, 0.06), std(0xb9c3c7, 0.9, 0), 0, 0.58, 0);
+  add(new RoundedBoxGeometry(0.6, 0.12, 0.36, 4, 0.055), std(0xdfe6e8, 0.95, 0), 0, 0.68, -0.72);
   return g;
 }
 
-// Thighs and shins for a kit.crewFigure({ seated: true }) sitting on a
-// 0.64 m bed edge; the kit figure only hides its legs.
-export function seatedLegs(suit = "#40515c") {
-  const g = new THREE.Group();
-  const m = std(suit, 0.78, 0.05);
-  const boot = std(0x16191c, 0.6, 0.3);
-  for (const s of [-1, 1]) {
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.3, 4, 12), m);
-    thigh.rotation.x = Math.PI / 2;
-    thigh.position.set(s * 0.095, 0.47, 0.2);
-    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.066, 0.32, 4, 12), m);
-    shin.position.set(s * 0.095, 0.27, 0.42);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 0.26), boot);
-    foot.position.set(s * 0.095, 0.05, 0.46);
-    g.add(thigh, shin, foot);
-  }
-  return g;
-}
 
 // Cable hanging from a broken conduit; tip is where the sparks come from.
 export function hangingCable(len = 1.3, seed = 1) {

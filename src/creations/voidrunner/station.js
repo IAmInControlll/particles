@@ -1,5 +1,7 @@
 import * as THREE from "three";
-import { environment, crewFigure, objectiveMarker, lightCone, glow, canvasTexture, lightStrip } from "./kit.js";
+import { environment, objectiveMarker, lightCone, glow, canvasTexture } from "./kit.js";
+import { person, prop, surface } from "./models.js";
+import { lineWall, lineCeiling, linerMats, collar, housed } from "./bulkhead.js";
 import { createWalker } from "./walker.js";
 import { createMotes } from "./fx.js";
 import { buildKestrel } from "./ships.js";
@@ -35,6 +37,7 @@ const WINDOW = {
 const MOUTH = { axis: "x", at: 16.075, a: 30, b: 58, h: 10, block: true };
 const GAPS = [...Object.values(DOOR), ...Object.values(WINDOW), MOUTH];
 
+const CART_TOP = 0.62;
 const KESTREL_AT = new THREE.Vector3(50, 0, 1.5);
 
 // yaw that makes the walker look from (x, z) toward (tx, tz)
@@ -44,12 +47,15 @@ const SPAWNS = {
   hangar: { x: 38, z: -10, yaw: yawTo(38, -10, 51, 9) },
 };
 
+// Where everyone stands, what they look at when you are elsewhere, and what
+// their hands are doing.
 const CREW = {
-  rhea: { suit: "#3a3550", accent: "#ffb347", visor: "#ffd28a", seed: 4, at: [15, -6.3], rest: [15, -2] },
-  len: { suit: "#2f3c55", accent: "#b9c4ff", visor: "#b9c4ff", seed: 7, at: [28.9, -6.2], rest: [33, -6.2] },
-  tavi: { suit: "#4d4232", accent: "#7cf0a8", visor: "#7cf0a8", seed: 12, at: [41.2, -3.6], rest: [46, -1] },
-  cook: { suit: "#cfc6b0", accent: "#ff8a4a", visor: "#ffd166", seed: 21, at: [7.35, 5], rest: [3, 5] },
-  mags: { suit: "#3f4a57", accent: "#a8503a", visor: "#ff9a7a", seed: 7, at: [40.6, -7.4], rest: [38, -10] },
+  rhea: { at: [15, -6.4], rest: [15, -2], act: "stand", seed: 4 },
+  len: { at: [28.9, -6.2], rest: [33, -6.2], act: "look", seed: 7 },
+  tavi: { at: [41.2, -3.4], rest: [40.6, -2.2], act: "bench", seed: 12 },
+  cook: { at: [7.2, 5], rest: [3, 5], act: "work", seed: 21 },
+  mags: { at: [40.6, -7.4], rest: [38, -10], act: "stand", seed: 7 },
+  hand: { at: [35, 6.2], rest: [36.5, 8], act: "work", seed: 3 },
 };
 
 export function createStation(ctx) {
@@ -63,26 +69,30 @@ export function createStation(ctx) {
 
   const B = createBuilder(scene);
   const M = createMats();
-  for (const [m, k] of [[M.wallWarm, 0.62], [M.wallCorr, 0.55], [M.wallMess, 0.7], [M.wallBay, 0.8], [M.wallHangar, 0.8]]) m.color.setScalar(k);
-  M.floorHangar.roughness = M.floorDeck.roughness = 0.72;
-  M.wallCorr.roughness = 0.95;
   const sky = createSky(scene, { day: 0.6 });
   const ticks = [];
+  let frame = 0;
   const add = (o, x, y, z, ry = 0) => { o.position.set(x, y, z); o.rotation.y = ry; scene.add(o); return o; };
   const point = (c, i, d, x, y, z) => add(new THREE.PointLight(c, i, d, 2), x, y, z);
   // Wall-mounted plane: face "n" looks toward -z, "s" +z, "e" +x, "w" -x.
   const FACE = { s: 0, n: Math.PI, e: Math.PI / 2, w: -Math.PI / 2 };
-  const mount = (o, x, y, z, f) => add(o, x, y, z, FACE[f]);
+  const L = linerMats(M);
+  const mount = (o, x, y, z, f) => housed(add(o, x, y, z, FACE[f]), L.frame);
 
-  shell(B, GAPS, ROOMS.quarters, M.wallWarm, M.floorWarm, M.ceil);
-  shell(B, GAPS, ROOMS.corridor, M.wallCorr, M.floorDeck, M.ceil);
-  shell(B, GAPS, ROOMS.mess, M.wallMess, M.floorMess, M.ceil);
-  shell(B, GAPS, ROOMS.dispatch, M.wallDark, M.floorDark, M.ceil);
-  shell(B, GAPS, ROOMS.cargo, M.wallBay, M.floorDeck, M.ceil);
-  shell(B, GAPS, ROOMS.hangar, M.wallHangar, M.floorHangar, M.ceil);
-  for (const g of Object.values(DOOR)) portal(B, M, g);
-  for (const g of Object.values(WINDOW)) portal(B, M, g, { strip: "#59e0e8", depth: 0.5 });
-  portal(B, M, MOUTH, { depth: 0.9, jamb: 0.6, strip: "#59e0e8", frame: M.dark });
+  const room = (id, mix, wall, floor) => {
+    const r = ROOMS[id], seed = id.length;
+    shell(B, GAPS, r, wall, floor, M.ceil, (w) => lineWall(B, L, { ...w, mix, seed }));
+    lineCeiling(B, L, { ...r, seed });
+  };
+  room("quarters", "quarters", M.wallWarm, M.floorWarm);
+  room("corridor", "corridor", M.wallCorr, M.floorDeck);
+  room("mess", "quarters", M.wallMess, M.floorMess);
+  room("dispatch", "work", M.wallDark, M.floorDark);
+  room("cargo", "hold", M.wallBay, M.floorDeck);
+  room("hangar", "hold", M.wallHangar, M.floorHangar);
+  for (const g of Object.values(DOOR)) collar(B, L, g);
+  for (const g of Object.values(WINDOW)) portal(B, M, g, { strip: null, depth: 0.62, jamb: 0.26, frame: L.frame });
+  portal(B, M, MOUTH, { depth: 0.9, jamb: 0.6, strip: null, frame: L.frame });
   for (const g of Object.values(WINDOW)) {
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(g.b - g.a, g.h - g.sill), M.glass);
     add(glass, (g.a + g.b) / 2, (g.h + g.sill) / 2, g.at);
@@ -98,37 +108,26 @@ export function createStation(ctx) {
     const bx = -8.2, bz = z0 + 0.55;
     for (const y of [0.42, 1.55]) {
       B.box(M.metal, 2.1, 0.12, 1.0, bx, y, bz);
-      B.box(M.cream, 1.95, 0.16, 0.86, bx, y + 0.12, bz);
-      B.box(M.white, 0.5, 0.1, 0.6, bx - 0.7, y + 0.28, bz);
-      B.box(M.navy, 1.2, 0.06, 0.88, bx + 0.3, y + 0.28, bz, { rz: 0.02 });
+      B.soft(M.cream, 1.95, 0.17, 0.86, bx, y + 0.12, bz);
+      B.soft(M.white, 0.38, 0.13, 0.62, bx - 0.72, y + 0.27, bz, { rz: 0.06 });
+      B.soft(M.navy, 1.25, 0.08, 0.9, bx + 0.32, y + 0.25, bz, { rz: 0.02 });
     }
     for (const sx of [-1, 1]) B.box(M.metal, 0.06, 2.2, 0.06, bx + sx * 1.03, 0, bz + 0.47);
     B.box(M.metal, 0.06, 0.06, 1.0, bx, 1.0, bz + 0.47);
     B.solid(bx, bz, 2.1, 1.0);
     B.box(M.emis("#ffb070", 1.6), 1.8, 0.03, 0.03, bx, 1.5, bz + 0.48);
     B.box(M.emis("#ffb070", 1.6), 1.8, 0.03, 0.03, bx, 2.62, bz + 0.48);
-    // desk + lamp + chair by the window
-    B.box(M.wood, 1.4, 0.06, 0.6, -5.6, 0.74, z1 - 0.9);
-    B.box(M.metal, 0.06, 0.74, 0.5, -6.25, 0, z1 - 0.9);
-    B.box(M.metal, 0.06, 0.74, 0.5, -4.95, 0, z1 - 0.9);
-    B.solid(-5.6, z1 - 0.9, 1.4, 0.6);
-    B.cyl(M.dark, 0.08, 0.04, -5.1, 0.8, z1 - 0.95);
-    B.cyl(M.metal, 0.012, 0.35, -5.1, 0.82, z1 - 0.95);
-    B.ball(M.emis("#ffc58a", 3), 0.06, -5.1, 1.16, z1 - 0.95);
-    B.box(M.navy, 0.45, 0.06, 0.45, -5.7, 0.45, z1 - 1.55);
-    B.box(M.navy, 0.45, 0.5, 0.06, -5.7, 0.45, z1 - 1.78);
-    B.cyl(M.metal, 0.03, 0.45, -5.7, 0, z1 - 1.55);
-    B.box(M.cream, 0.28, 0.02, 0.2, -5.85, 0.78, z1 - 0.85, { ry: 0.3 });
-    B.cyl(M.white, 0.04, 0.1, -5.3, 0.77, z1 - 0.75);
-    // locker bank on the west wall
-    for (let i = 0; i < 3; i++) {
-      const lz = -1.5 + i * 0.62;
-      B.box(i === 1 ? M.teal : M.metal, 0.55, 2.0, 0.58, x0 + 0.3, 0, lz);
-      B.box(M.dark, 0.02, 0.5, 0.36, x0 + 0.58, 1.4, lz);
-      B.box(M.steel, 0.03, 0.18, 0.03, x0 + 0.59, 1.0, lz + 0.2);
-    }
-    B.solid(x0 + 0.3, -0.88, 0.58, 1.9);
-    item("locker", "use:locker", "Open locker", new THREE.Vector3(x0 + 0.6, 1.2, -0.88), { range: 2.2 });
+    // desk and chair by the window
+    B.put("metal_office_desk", -5.5, z1 - 0.55, Math.PI);
+    B.put("desk_lamp_arm_01", -4.75, z1 - 0.4, 2.4, { y: 0.79 });
+    B.put("classic_laptop", -5.65, z1 - 0.6, Math.PI + 0.15, { y: 0.79, size: 0.45 });
+    B.put("modified_thermos", -6.2, z1 - 0.45, 0.6, { y: 0.79 });
+    B.put("plastic_monobloc_chair_01", -5.7, z1 - 1.45, 0.3, { tint: "#8a4a24" });
+    // lockers on the west wall
+    for (let i = 0; i < 2; i++) B.put("utility_box_02", x0 + 0.42, -1.4 + i * 0.98, Math.PI / 2);
+    B.put("cardboard_box_01", x0 + 0.35, 0.75, 0.3);
+    B.put("metal_toolbox", x0 + 0.42, -1.4, Math.PI / 2, { y: 1.12 });
+    item("locker", "use:locker", "Look through your things", new THREE.Vector3(x0 + 0.6, 1.2, -0.88), { range: 2.2 });
     // rug, posters, ceiling light
     const rug = decal(rugTexture(), 2.4, 1.5);
     rug.rotation.x = -Math.PI / 2;
@@ -156,10 +155,7 @@ export function createStation(ctx) {
     // ceiling light tube, pipe runs, amber floor guides
     B.box(M.emis("#d8ecff", 1.1), len - 1, 0.04, 0.12, mid, h - 0.05, 0);
     for (const s of [-1, 1]) {
-      B.cyl(M.metal, 0.07, len, mid, h - 0.32, s * (z1 - 0.12), { axis: "x" });
-      B.cyl(s > 0 ? M.teal : M.red, 0.045, len, mid, h - 0.5, s * (z1 - 0.1), { axis: "x" });
-      B.box(M.emis("#ffb347", 1.6), len, 0.012, 0.03, mid, 0.006, s * (z1 - 0.25));
-      for (let x = x0 + 1; x < x1; x += 3) B.box(M.dark, 0.14, h, 0.14, x, 0, s * (z1 - 0.06));
+      B.box(M.emis("#ffb347", 1.6), len, 0.012, 0.03, mid, 0.006, s * (z1 - 0.34));
     }
     // signs
     const sign = (text, x, z, f, o) => mount(plaque(text, o), x, 2.65, z, f);
@@ -172,6 +168,12 @@ export function createStation(ctx) {
     mount(plaque("HANGAR", { w: 1.3, h: 0.22, arrow: "r" }), 9.2, 1.7, z1 - 0.02, "n");
     const ps = decal(posterTexture(1), 0.62, 0.87);
     mount(ps, 11.3, 1.55, z0 + 0.01, "s");
+    for (const [x, side] of [[-1.2, 1], [11.8, -1], [22.6, 1]]) B.put("korean_fire_extinguisher_01", x, side * (z1 - 0.22), side > 0 ? Math.PI : 0, { solid: false });
+    B.put("metal_trash_can", 4.4, z0 + 0.32, 0, { parts: ["metal_trash_can", "metal_trash_can_lid", "trash_can_handle_left", "trash_can_handle_right"], size: 0.75, solid: false });
+    B.put("utility_box_02", 21.8, z0 + 0.2, 0);
+    B.put("utility_box_01", 1.2, z0 + 0.2, 0);
+    for (const x of [-3.2, 24.8]) B.put("security_camera_01", x, z1 - 0.35, Math.PI, { y: 2.45 });
+    for (const x of [0.6, 6.6, 12.6, 18.6]) B.put("mounted_fluorescent_lights", x, 0, 0, { y: h - 0.12, parts: ["lights_a"], size: 1.5, shadow: false });
     // public log terminal between mess and Dispatch
     B.box(M.dark, 0.9, 1.1, 0.25, 6.8, 0.6, z0 + 0.13);
     B.box(M.metal, 0.3, 0.6, 0.2, 6.8, 0, z0 + 0.12);
@@ -189,13 +191,15 @@ export function createStation(ctx) {
     B.box(M.steel, 0.8, 0.95, 4.4, 6.5, 0, 5.2);
     B.box(M.wood, 0.9, 0.05, 4.5, 6.5, 0.95, 5.2);
     B.solid(6.5, 5.2, 0.9, 4.5);
-    B.box(M.metal, 0.5, 0.9, 4.4, x1 - 0.25, 0, 5.2);
+    B.box(M.steel, 0.55, 0.9, 2.7, x1 - 0.28, 0, 6.0);
     B.block(6.05, x1, 2.95, 7.45);
-    for (let i = 0; i < 3; i++) B.box(M.dark, 0.45, 0.06, 1.2, x1 - 0.3, 1.5 + i * 0.4, 3.8 + i * 0.2);
-    B.cyl(M.steel, 0.16, 0.3, 6.4, 1.0, 4.0);
-    B.cyl(M.steel, 0.12, 0.22, 6.5, 1.0, 6.4);
-    B.cyl(M.orange, 0.05, 0.12, 6.3, 1.0, 5.6);
-    mount(screen("menu", 1.6, 1.0, { k: 1.4 }), x1 - 0.01, 2.15, 5.2, "w");
+    for (let i = 0; i < 3; i++) B.box(M.dark, 0.45, 0.06, 1.2, x1 - 0.3, 1.5 + i * 0.4, 3.9);
+    for (const [z, n] of [[3.6, "electric_stove"], [4.2, "electric_stove"]]) B.put(n, x1 - 0.34, z, -Math.PI / 2, { solid: false });
+    B.put("vintage_microwave", x1 - 0.32, 6.4, -Math.PI / 2, { y: 0.9, size: 0.6 });
+    B.put("plastic_crate_03", 6.5, 6.9, 0.2, { y: 1.0 });
+    B.put("modified_thermos", 6.35, 3.4, 0, { y: 1.0 });
+    B.put("industrial_pastic_container", 6.55, 4.1, 0.1, { y: 1.0, size: 0.42 });
+    mount(screen("menu", 1.6, 1.0, { k: 1.4 }), x1 - 0.01, 2.15, 5.75, "w");
     // pendant lamps over the counter
     for (const z of [3.8, 5.2, 6.6]) {
       B.cyl(M.dark, 0.008, 0.9, 6.5, h - 0.9, z);
@@ -203,23 +207,23 @@ export function createStation(ctx) {
       B.ball(M.emis("#ffc27a", 3), 0.07, 6.5, h - 1.06, z);
     }
     // tables along the window
+    const top = surface("green_metal_rust", { color: "#d8cdb2", tile: 1.6, metal: 0.05, rough: 0.7, bump: 0.3 });
     for (const [tx, tz] of [[0, 7.6], [3.4, 7.6], [0, 4.4]]) {
-      B.box(M.cream, 1.6, 0.06, 0.9, tx, 0.74, tz);
-      B.cyl(M.metal, 0.06, 0.74, tx, 0, tz);
-      for (const s of [-1, 1]) {
-        B.box(M.teal, 1.6, 0.08, 0.38, tx, 0.44, tz + s * 0.75);
-        B.box(M.metal, 1.4, 0.44, 0.06, tx, 0, tz + s * 0.75);
-      }
-      B.solid(tx, tz, 1.7, 1.9);
-      B.cyl(M.white, 0.045, 0.1, tx - 0.4, 0.77, tz + 0.15);
-      B.box(M.orange, 0.3, 0.03, 0.22, tx + 0.3, 0.77, tz - 0.1);
+      B.box(top, 1.5, 0.04, 0.85, tx, 0.74, tz);
+      B.box(M.steel, 1.54, 0.03, 0.89, tx, 0.715, tz);
+      for (const sx of [-0.66, 0.66]) for (const sz of [-0.34, 0.34]) B.cyl(M.metal, 0.022, 0.72, tx + sx, 0, tz + sz);
+      B.solid(tx, tz, 1.7, 1.6);
+      for (const [cx, side] of [[-0.38, -1], [0.38, -1], [-0.38, 1], [0.38, 1]]) B.put("plastic_monobloc_chair_01", tx + cx, tz + side * 0.72, (side > 0 ? Math.PI : 0) + cx * 0.4, { solid: false, tint: "#c98b52" });
+      B.cyl(M.white, 0.04, 0.09, tx - 0.4, 0.78, tz + 0.15);
     }
-    // plants and a vending machine by the door
-    for (const px of [x0 + 0.4, 5.2]) {
-      B.cyl(M.dark, 0.26, 0.5, px, 0, z1 - 0.45, { top: 0.3 });
-      for (let k = 0; k < 6; k++) B.ball(M.leaf, 0.22, px + Math.sin(k * 2.4) * 0.16, 0.7 + k * 0.08, z1 - 0.45 + Math.cos(k * 2.4) * 0.16, 1, 1.5, 1);
-      B.solid(px, z1 - 0.45, 0.6, 0.6);
-    }
+    B.put("clipboard", 0.35, 4.3, 0.4, { y: 0.78 });
+    B.put("metal_trash_can", x0 + 0.45, z1 - 0.5, 0, { parts: ["metal_trash_can", "trash_can_handle_left", "trash_can_handle_right"], size: 0.8 });
+    B.put("metal_stool_01", 5.6, 4.4, 0.2, { solid: false });
+    B.put("metal_stool_01", 5.6, 5.9, 0.9, { solid: false });
+    // off shift, eating with their back to the planet
+    const diner = person("hand", { act: "sit", seed: 9 });
+    ticks.push((t) => diner.tick(t));
+    add(diner, 3.02, 0.12, 6.86, 0);
     B.box(M.dark, 0.9, 1.9, 0.7, x0 + 0.5, 0, 2.6);
     B.solid(x0 + 0.5, 2.6, 0.9, 0.7);
     mount(screen("vend", 0.7, 1.0, { k: 1.3, seed: 3 }), x0 + 0.96, 1.2, 2.6, "e");
@@ -227,7 +231,7 @@ export function createStation(ctx) {
     const ws = shaft(7.6, 3, "#5fd0ff", 0.08);
     ws.rotation.x = 0.9;
     add(ws, 3, 0.87, 8.3);
-    item("cook", "talk:cook", "Talk to the cook", new THREE.Vector3(7.35, 1.55, 5), { range: 2.6 });
+    item("cook", "talk:cook", "Talk to the cook", new THREE.Vector3(7.2, 1.55, 5), { range: 2.6 });
     item("window", "use:window", "Look outside", new THREE.Vector3(3, 1.6, z1 + 0.05), { range: 2.6 });
     point("#ffc078", 14, 12, 4.5, 2.6, 4.5);
     point("#59cfff", 9, 10, 2, 2.3, 8.8);
@@ -238,23 +242,25 @@ export function createStation(ctx) {
   {
     const { x0, x1, z0, h } = ROOMS.dispatch;
     // the beacon network wall
-    B.box(M.dark, 6.6, 3.4, 0.2, 15, 0.45, z0 + 0.1);
-    mount(screen("network", 6.2, 3.1, { k: 1.25 }), 15, 2.15, z0 + 0.21, "s");
-    B.box(M.emis("#59e0e8", 2), 6.6, 0.03, 0.04, 15, 0.45, z0 + 0.22);
+    B.box(M.dark, 5.2, 2.5, 0.12, 15, 0.45, z0 + 0.1);
+    mount(screen("network", 4.7, 2.35, { k: 1.25 }), 15, 1.68, z0 + 0.21, "s");
     // Rhea's desk with its screens facing her
-    B.box(M.dark, 4.2, 0.9, 0.9, 15, 0, -5.2);
-    B.box(M.metal, 4.4, 0.06, 1.0, 15, 0.9, -5.2);
-    B.box(M.emis("#ffb347", 1.1), 4.2, 0.02, 0.02, 15, 0.86, -4.69);
-    B.solid(15, -5.2, 4.4, 1.0);
-    for (const [sx, kind, seed] of [[-1.5, "list", 2], [1.5, "wave", 3]]) {
-      B.box(M.dark, 0.95, 0.62, 0.05, 15 + sx, 1.0, -5.5, { rx: 0 });
+    for (const dx of [-1.02, 1.02]) B.put("metal_office_desk", 15 + dx, -5.2, Math.PI, { solid: false });
+    B.solid(15, -5.2, 4.1, 1.0);
+    B.put("vintage_radio_transceiver", 14.75, -5.15, Math.PI, { y: 0.79, size: 0.7 });
+    B.put("clipboard", 15.7, -4.95, 0.3, { y: 0.79 });
+    B.put("modified_thermos", 16.75, -4.95, 0, { y: 0.79 });
+    B.put("plastic_monobloc_chair_01", 16.4, -6.6, 2.6, { tint: "#8a9aa5" });
+    B.put("drawer_cabinet", 12.2, z0 + 0.35, 0);
+    B.put("drawer_cabinet", 10.75, -2.15, Math.PI);
+    for (const [sx, kind, seed] of [[-1.35, "list", 2], [1.25, "wave", 3]]) {
+      B.box(M.dark, 0.95, 0.62, 0.05, 15 + sx, 0.95, -5.4);
+      B.cyl(M.metal, 0.03, 0.2, 15 + sx, 0.78, -5.4);
+      B.box(M.dark, 0.36, 0.02, 0.24, 15 + sx, 0.79, -5.4);
       const s = screen(kind, 0.88, 0.55, { seed, k: 1.3 });
-      s.position.set(15 + sx, 1.31, -5.53);
+      s.position.set(15 + sx, 1.26, -5.43);
       s.rotation.y = Math.PI;
       scene.add(s);
-      const back = screen(kind, 0.88, 0.55, { seed, k: 0.35 });
-      back.position.set(15 + sx, 1.31, -5.47);
-      scene.add(back);
     }
     // hologram of the Delta beacon ring above the desk
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.006, 6, 64), new THREE.MeshBasicMaterial({ color: new THREE.Color("#59e0e8").multiplyScalar(2.5), toneMapped: false }));
@@ -278,19 +284,16 @@ export function createStation(ctx) {
     add(cone, 18.2, 0.82, -3.6);
     // side consoles
     for (const [sx, kind] of [[x0 + 0.45, "pads"], [x1 - 0.45, "relay sweep"]]) {
-      B.box(M.dark, 0.8, 0.85, 2.6, sx, 0, -6.5);
-      B.box(M.metal, 0.9, 0.05, 2.7, sx, 0.85, -6.5);
-      B.solid(sx, -6.5, 0.9, 2.7);
+      B.put("metal_office_desk", sx + (sx < 15 ? 0.05 : -0.05), -6.5, sx < 15 ? Math.PI / 2 : -Math.PI / 2);
       mount(screen(kind, 1.5, 0.94, { seed: 9 }), sx + (sx < 15 ? -0.36 : 0.36), 1.65, -6.5, sx < 15 ? "e" : "w");
     }
-    B.box(M.navy, 0.5, 0.08, 0.5, 11.6, 0.5, -6.5);
-    B.cyl(M.metal, 0.03, 0.5, 11.6, 0, -6.5);
+    B.put("metal_stool_01", 11.7, -6.5, 0.4);
+    B.put("classic_laptop", x1 - 0.5, -6.9, -Math.PI / 2 + 0.2, { y: 0.79, size: 0.5 });
     // the Blackbird memorial by the door
     mount(plaque("BLACKBIRD", { w: 1.1, h: 0.42, sub: "40 ABOARD. WE KEEP THE LIGHT ON.", fg: "#e8d8b8", bg: "#15110c", k: 1.2 }), x0 + 0.02, 1.7, -3.2, "e");
     B.box(M.dark, 0.25, 0.04, 0.5, x0 + 0.13, 1.25, -3.2);
     B.ball(M.emis("#ffb050", 3), 0.03, x0 + 0.13, 1.33, -3.2);
     add(glow("#ffb050", 0.6, 0.5), x0 + 0.13, 1.34, -3.2);
-    B.box(M.emis("#59e0e8", 1.2), 9.6, 0.03, 0.03, 15, h - 0.4, z0 + 0.05);
     point("#59dfe8", 16, 12, 15, 2.3, -8.3);
     point("#ffb347", 5, 6, 15, 1.9, -4.2);
   }
@@ -305,30 +308,13 @@ export function createStation(ctx) {
       g.fillStyle = "#17181a"; g.font = "800 44px Bahnschrift, sans-serif"; g.fillText("MED-07", 104, 74);
       g.font = "600 18px Consolas, monospace"; g.fillText("DELTA TRANSFER", 104, 104); g.fillText("PRIORITY  KEEP COLD", 24, 140);
     });
-    const shellM = new THREE.MeshStandardMaterial({ color: "#d9dcd6", roughness: 0.45, metalness: 0.3 });
-    const bodyM = new THREE.MeshStandardMaterial({ color: "#e8e6df", roughness: 0.5, metalness: 0.2 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.62, 0.62), bodyM);
-    body.position.y = 0.31;
-    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.08, 0.66), shellM);
-    lid.position.y = 0.64;
-    const tag = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.35), new THREE.MeshStandardMaterial({ map: label, roughness: 0.6 }));
-    tag.position.set(0, 0.32, 0.312);
-    const tag2 = tag.clone();
-    tag2.position.z = -0.312;
-    tag2.rotation.y = Math.PI;
-    const led = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.03, 0.02), new THREE.MeshBasicMaterial({ color: new THREE.Color("#7cf0a8").multiplyScalar(3), toneMapped: false }));
-    led.position.set(0.3, 0.55, 0.315);
-    crate.add(body, lid, tag, tag2, led);
-    crate.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-    // hover cart under it
-    B.box(M.yellow, 1.3, 0.12, 0.9, 19.3, 0.32, 6.5);
-    B.box(M.dark, 1.1, 0.2, 0.7, 19.3, 0.12, 6.5);
-    B.box(M.emis("#ffb347", 2.2), 1.0, 0.02, 0.6, 19.3, 0.05, 6.5);
-    B.cyl(M.metal, 0.025, 0.9, 18.7, 0.44, 6.1);
-    B.cyl(M.metal, 0.025, 0.9, 18.7, 0.44, 6.9);
-    B.cyl(M.metal, 0.025, 0.8, 18.7, 1.32, 6.5, { axis: "z" });
-    B.solid(19.3, 6.5, 1.3, 0.9);
-    add(crate, 19.4, 0.44, 6.5, 0.2);
+    const box = prop("old_military_crate", { parts: ["crate_a", "lid_a", "latch_a", "loop_a"], size: 0.95, tint: "#f4f6f2" });
+    const tag = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.21), new THREE.MeshStandardMaterial({ map: label, roughness: 0.6 }));
+    tag.position.set(0, box.size.y + 0.004, 0);
+    tag.rotation.x = -Math.PI / 2;
+    crate.add(box, tag);
+    const cart = B.put("industrial_storage_cart", 19.3, 6.5, 0, { size: 1.5 });
+    add(crate, 19.3, CART_TOP, 6.5, 0.2);
     const cl = add(new THREE.SpotLight("#e8f4ff", 25, 9, 0.38, 0.6, 2), 19.3, h - 0.3, 6.5);
     cl.target.position.set(19.3, 0, 6.5);
     scene.add(cl.target);
@@ -336,28 +322,31 @@ export function createStation(ctx) {
     add(cone, 19.3, h - 0.3, 6.5);
     // container stacks and racks
     const cont = (col, x, z, ry, y = 0) => {
-      const m = M.paint(col, 0.6, 0.35);
+      const m = (paints[col] ??= surface("container_side", { color: col, tile: 1.3, metal: 0.3, rough: 0.8, bump: 1.6 }));
       B.box(m, 2.6, 1.3, 1.25, x, y, z, { ry, solid: y === 0 });
-      for (let k = -1; k <= 1; k++) B.box(M.dark, 0.05, 1.2, 1.28, x + k * 0.85 * Math.cos(ry), y + 0.05, z - k * 0.85 * Math.sin(ry), { ry });
+      const c = Math.cos(ry), n = Math.sin(ry);
+      for (const [px, pz] of [[-1.29, -0.62], [1.29, -0.62], [1.29, 0.62], [-1.29, 0.62]]) B.box(M.dark, 0.09, 1.31, 0.09, x + px * c + pz * n, y, z - px * n + pz * c, { ry });
+      for (const pz of [-0.62, 0.62]) for (const yy of [0, 1.22]) B.box(M.dark, 2.62, 0.09, 0.09, x + pz * n, y + yy, z + pz * c, { ry });
     };
-    cont("#2f6f8a", 14.3, 11.7, 0); cont("#a8541e", 14.3, 11.7, 0, 1.3); cont("#2f6f8a", 17.2, 11.7, 0);
-    cont("#6b7a3a", 23.8, 3.3, Math.PI / 2); cont("#a8281e", 23.8, 3.3, Math.PI / 2, 1.3);
-    cont("#3a4f6a", 22.2, 3.3, Math.PI / 2);
+    const paints = {};
+    cont("#3f86a6", 14.3, 11.7, 0); cont("#d2691e", 14.3, 11.7, 0, 1.31); cont("#3f86a6", 17.2, 11.7, 0);
+    cont("#8b9a4c", 23.8, 3.3, Math.PI / 2); cont("#c43a28", 23.8, 3.3, Math.PI / 2, 1.31);
+    cont("#4d6a8d", 22.2, 3.3, Math.PI / 2);
+    // shelving, loaded
     for (let r = 0; r < 2; r++) {
       const rz = 9.6 - r * 2.2;
-      for (const y of [0.05, 1.2, 2.35]) B.box(M.metal, 3.6, 0.08, 1.0, 14, y, rz);
-      for (const sx of [-1.75, 1.75]) B.box(M.yellow, 0.08, 3.2, 1.0, 14 + sx, 0, rz);
-      B.solid(14, rz, 3.6, 1.0);
-      for (let k = 0; k < 7; k++) {
-        const w = 0.4 + ((k * 37 + r * 11) % 5) * 0.08;
-        const lvl = [0.13, 1.28, 2.43][k % 3];
-        B.box(k % 2 ? M.cream : M.orange, w, 0.36 + (k % 3) * 0.08, 0.6, 12.8 + k * 0.38, lvl, rz);
-      }
+      for (let k = 0; k < 4; k++) B.put(k % 2 ? "steel_frame_shelves_02" : "worn_metal_rack", 12.75 + k * 0.85, rz, k % 2 ? Math.PI / 2 : 0, { solid: false });
+      B.solid(14, rz, 3.6, 0.7);
     }
-    // overhead crane rail
-    B.box(M.yellow, x1 - x0 - 0.6, 0.3, 0.3, (x0 + x1) / 2, h - 0.6, 6.5);
-    B.box(M.dark, 0.6, 0.4, 0.6, 22, h - 1.0, 6.5);
-    B.cyl(M.metal, 0.015, 1.6, 22, h - 2.6, 6.5);
+    // the racks have boards at these heights; stock them
+    for (let r = 0; r < 2; r++) for (let k = 0; k < 7; k++) {
+      const n = ["cardboard_box_01", "plastic_crate_03", "metal_toolbox", "cardboard_box_01", "plastic_crate_01"][(k * 3 + r) % 5];
+      B.put(n, 12.7 + (k % 4) * 0.86, 9.6 - r * 2.2, (k * 1.3) % 0.5, { y: k < 4 ? 0.42 : 1.12, size: 0.42 });
+    }
+    const loose = [["cardboard_box_01", 13.0, 3.1, 0.4], ["cardboard_box_01", 13.6, 2.7, 1.2], ["plastic_crate_01", 12.6, 2.4, 0.1], ["plastic_crate_03", 21.4, 9.6, 0.4], ["old_military_crate", 21.4, 11.9, 0.1], ["barrel_03", 24.9, 7, 0], ["barrel_03", 24.7, 7.8, 1], ["propane_tank", 25.2, 6.4, 0], ["hand_truck", 16.4, 5.0, 0.7]];
+    for (const [n, x, z, ry] of loose) B.put(n, x, z, ry);
+    B.put("plastic_crate_01", 12.6, 2.4, 0.4, { y: 0.26 });
+    B.put("overhead_crane", (x0 + x1) / 2, 6.5, 0, { y: h - 3.9, solid: false, parts: ["overhead_crane", "overhead_crane_winch"], size: 11.6 });
     mount(screen("manifest", 1.6, 1.0, { k: 1.3 }), x0 + 0.02, 1.7, 5.2, "e");
     mount(plaque("BAY 01", { w: 1.2, h: 0.3 }), x0 + 0.02, 2.6, 5.2, "e");
     mount(plaque("HANGAR", { w: 1.3, h: 0.28, arrow: "r" }), x1 - 0.02, 3.6, 10.3, "w");
@@ -408,20 +397,19 @@ export function createStation(ctx) {
     mount(plaque("ANCHOR STATION", { w: 7, h: 1.0, fg: "#e8eef0", sub: "HANGAR A  /  CALDER HIGH ORBIT", k: 1.4 }), x0 + 0.02, 8.6, 2, "e");
     mount(plaque("CARGO", { w: 1.2, h: 0.3, arrow: "l" }), x0 + 0.02, 3.6, 10.3, "e");
     // Len's traffic booth by the corridor door
-    B.box(M.dark, 0.9, 1.0, 3.2, x0 + 2.2, 0, -6.2);
-    B.box(M.metal, 1.0, 0.05, 3.3, x0 + 2.2, 1.0, -6.2);
-    B.solid(x0 + 2.2, -6.2, 1.0, 3.3);
+    for (const z of [-7.2, -5.2]) B.put("metal_office_desk", x0 + 2.2, z, -Math.PI / 2, { solid: false });
+    B.solid(x0 + 2.2, -6.2, 1.0, 4.1);
+    B.put("vintage_radio_transceiver", x0 + 2.2, -4.8, -Math.PI / 2, { y: 0.79, size: 0.6 });
     mount(screen("pads", 1.4, 0.88, { k: 1.4 }), x0 + 2.0, 1.55, -6.2, "w");
     const backPads = screen("pads", 1.4, 0.88, { k: 0.4 });
     mount(backPads, x0 + 2.0 + 0.02, 1.55, -6.2, "e");
     B.box(M.dark, 0.06, 0.9, 1.5, x0 + 2.0, 1.1, -6.2);
-    // tool cart, fuel line, stacked crates
-    B.box(M.red, 0.9, 0.9, 0.5, 40.6, 0, -2.4, { solid: true });
-    B.box(M.dark, 0.85, 0.05, 0.45, 40.6, 0.92, -2.4);
-    for (const [cx, cz] of [[31.5, 13], [33, 13], [31.5, 11.6]]) B.box(M.orange, 1.3, 1.1, 1.3, cx, 0, cz, { solid: true });
-    B.box(M.orange, 1.3, 1.1, 1.3, 32.2, 1.1, 12.4);
+    // the working clutter of a pad that turns ships round all day
+    const clutter = [["tool_cart", 40.6, -2.1, 0.1], ["portable_welding_cart", 42.6, -3.4, -0.6], ["portable_generator", 44, -6.2, 0.4], ["metal_tool_chest", 39.2, -2.6, 0.5], ["propane_tank", 43.4, -3.2, 0], ["industrial_storage_cart", 34.6, 7.2, 0.3], ["hand_truck", 32.8, 9.6, -0.8],
+      ["old_military_crate", 31.6, 12.8, 0.05], ["cardboard_box_01", 33.4, 13.2, 0.4], ["cardboard_box_01", 33.9, 12.5, 1.1], ["plastic_crate_01", 32.6, 11.6, 0.2], ["barrel_03", 59.6, -10, 0], ["barrel_03", 60.3, -9.4, 1], ["barrel_03", 59.5, -9.1, 2], ["barrel_03", 60.2, -8.5, 3], ["utility_box_02", 30, z0 + 0.8, 0], ["utility_box_01", 44, z0 + 0.8, 0], ["metal_trash_can", 28, -9.4, 0.3], ["worn_metal_rack", 34, z0 + 0.8, 0], ["steel_frame_shelves_02", 35, z0 + 0.8, Math.PI / 2], ["drawer_cabinet", 39, z0 + 0.8, 0]];
+    for (const [n, x, z, ry] of clutter) B.put(n, x, z, ry);
+    B.put("overhead_crane", 45, -9, 0, { y: h - 5.6, solid: false, parts: ["overhead_crane", "overhead_crane_winch"] });
     B.cyl(M.yellow, 0.08, 9, 57, 0.08, 1.5, { axis: "x" });
-    for (let k = 0; k < 2; k++) B.cyl(M.steel, 0.7, 2.6, 59.6, 0, -10 + k * 1.7, { solid: true });
     // apron and hull lips beyond the force field
     B.box(M.floorHangar, MOUTH.b - MOUTH.a + 4, 0.4, 9, (MOUTH.a + MOUTH.b) / 2, -0.4, z1 + 4.6);
     for (let x = MOUTH.a; x <= MOUTH.b; x += 2) B.box(M.emis(x % 4 ? "#59e0e8" : "#ffb347", 2.6), 0.18, 0.06, 0.18, x, 0, z1 + 8.8);
@@ -433,6 +421,7 @@ export function createStation(ctx) {
 
     // the Kestrel on Pad 2, nose toward the mouth
     kestrel = buildKestrel();
+    kestrel.userData.setThrust(0);
     add(kestrel, KESTREL_AT.x, 0, KESTREL_AT.z, Math.PI);
     kestrel.updateMatrixWorld(true);
     const bb = new THREE.Box3().setFromObject(kestrel);
@@ -464,6 +453,9 @@ export function createStation(ctx) {
     Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 36, bottom: -36, near: 20, far: 180 });
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.04;
+    // nothing it lights moves quickly, so it need not redraw the deck each frame
+    sun.shadow.autoUpdate = false;
+    ticks.push(() => { if (frame++ % 6 === 0) sun.shadow.needsUpdate = true; });
     scene.add(sun, sun.target);
     point("#ffcf96", 160, 30, 36, h - 1.5, 0);
     point("#ffcf96", 160, 30, KESTREL_AT.x, h - 1.5, 0);
@@ -475,20 +467,17 @@ export function createStation(ctx) {
   // ---------------------------------------------------------------- crew
   const crew = {};
   for (const [id, c] of Object.entries(CREW)) {
-    const f = crewFigure({ suit: c.suit, accent: c.accent, visor: c.visor, seed: c.seed });
+    const f = person(id, { act: c.act, seed: c.seed });
     add(f, c.at[0], 0, c.at[1], Math.atan2(c.rest[0] - c.at[0], c.rest[1] - c.at[1]));
     f.rest = new THREE.Vector3(c.rest[0], 0, c.rest[1]);
+    f.who = id;
     crew[id] = f;
     // Mags walks with you during the debrief, so she is no obstacle
     if (id === "mags") continue;
     B.block(c.at[0] - 0.25, c.at[0] + 0.25, c.at[1] - 0.25, c.at[1] + 0.25);
-    if (id === "cook") continue;
+    if (id === "cook" || id === "hand") continue;
     item(id, `talk:${id}`, `Talk to ${id[0].toUpperCase()}${id.slice(1)}`, new THREE.Vector3(c.at[0], 1.5, c.at[1]), { range: 2.8 });
   }
-  // the cook's hat
-  const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.2, 16), M.white);
-  hat.position.y = 1.82;
-  crew.cook.children[2].add(hat);
   const mags = crew.mags;
 
   const walker = createWalker(ctx, camera, { walls: B.walls });
@@ -535,7 +524,7 @@ export function createStation(ctx) {
     walker,
     items,
     crew,
-    look: { bloom: [0.7, 0.5, 0.9], exposure: 1.0 },
+    look: { bloom: [0.35, 0.45, 0.95], exposure: 1.0 },
     enter(spawn) {
       const s = SPAWNS[spawn] || SPAWNS.bunk;
       walker.place(s, s.yaw);
@@ -556,6 +545,7 @@ export function createStation(ctx) {
       walker.update(dt);
       sky.update(dt, camera.position);
       motes.update(dt, camera.position);
+      for (const f of ticks) f(t);
       ff.tick(t);
       holo.rotation.y = t * 0.35;
       holo.children[13].rotation.y = -t * 1.4;
@@ -563,8 +553,10 @@ export function createStation(ctx) {
       if (mags.visible) followTrail(dt);
       for (const f of Object.values(crew)) {
         f.tick(t);
-        const near = f.position.distanceToSquared(walker.pos) < 16;
-        f.face(near || f === mags ? walker.pos : f.rest);
+        f.talking = ui.speaker === f.who;
+        // busy people look up when spoken to, not whenever you walk past
+        const near = f.position.distanceToSquared(walker.pos) < 9;
+        f.face(f === mags || f.talking || (near && ui.talking) || (near && f.act === "stand") ? walker.pos : f.rest);
       }
       const where = targets[story.beat?.target]?.();
       marker.visible = !!where;

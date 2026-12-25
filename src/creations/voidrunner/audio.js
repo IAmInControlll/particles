@@ -1,6 +1,6 @@
 // Fully procedural soundscape. No audio files: every sound is oscillators and
 // filtered noise through a master compressor and a generated-impulse reverb.
-// Surface: createAudio() -> { start, mode, sfx, set, update }.
+// Surface: createAudio() -> { start, mode, sfx, set, volume, pause, update }.
 
 const MODES = ["station", "derelict", "flight", "end"];
 const FADE = 2; // seconds, ambience crossfade
@@ -24,16 +24,19 @@ export function createAudio() {
   let ctx = null;
   let started = false;
   let muted = false;
+  let level = 0.8;
   let current = null;
   let wanted = null;
-  const params = { throttle: 0, boost: 0 };
-  const smooth = { throttle: 0, boost: 0 };
+  // threat 0..1 brings in the drums; cutter 0..1 is how close the drone is
+  const params = { throttle: 0, boost: 0, threat: 0, cutter: 0 };
+  const smooth = { throttle: 0, boost: 0, threat: 0 };
 
   let master, muteGain, comp, musicBus, sfxBus, reverb, reverbSend;
   let noiseBuf, brownBuf;
   const layers = {}; // mode -> { gain, tick(now) }
   const timers = {};
   let flight = null;
+  let drums = null, cutter = null, beatAt = 0, beatN = 0;
 
   // ---------- graph helpers ----------
 
@@ -249,10 +252,10 @@ export function createAudio() {
           }
           timers.dCreak = now + rand(3, 9);
         }
-        if (now >= (timers.dBeat ?? 0)) {
+        if (params.threat > 0.3 && now >= (timers.dBeat ?? 0)) {
           tone(room, 62, now, 0.3, { vol: 0.34, slideTo: 38, attack: 0.01, release: 0.25 });
           tone(room, 58, now + 0.26, 0.3, { vol: 0.24, slideTo: 36, attack: 0.01, release: 0.25 });
-          timers.dBeat = now + 1.25;
+          timers.dBeat = now + 1.1 - params.threat * 0.45;
         }
         if (now >= (timers.dClank ?? 0)) {
           clank(room, now, 0.05);
@@ -401,11 +404,54 @@ export function createAudio() {
       tone(d, 520, t + 0.9, 0.9, { vol: 0.06, release: 0.8 });
       tone(d, 780, t + 1.05, 0.9, { vol: 0.04, release: 0.8 });
     },
+    missile(t, d) {
+      noise(d, t, 1.1, { type: "bandpass", f0: 900, f1: 260, q: 0.7, vol: 0.4, attack: 0.01, release: 0.9 });
+      tone(d, 140, t, 0.3, { vol: 0.4, slideTo: 60 });
+    },
+    lock(t, d) { for (const k of [0, 0.09]) tone(d, 1560, t + k, 0.05, { type: "square", vol: 0.05, lp: 3000 }); },
+    charge(t, d) {
+      tone(d, 220, t, 1.5, { type: "sawtooth", vol: 0.12, slideTo: 1500, lp: 2600, attack: 0.4, release: 0.1 });
+    },
+    beam(t, d) {
+      noise(d, t, 0.5, { type: "bandpass", f0: 3200, f1: 500, q: 1.2, vol: 0.5, attack: 0.001 });
+      tone(d, 420, t, 0.45, { type: "sawtooth", vol: 0.25, slideTo: 70, lp: 3000, attack: 0.001 });
+    },
+    ping(t, d) { tone(d, rand(1900, 2500), t, 0.18, { type: "triangle", vol: 0.09, slideTo: 1400 }); },
+    overheat(t, d) { noise(d, t, 0.8, { type: "highpass", f0: 3500, vol: 0.12, attack: 0.02 }); tone(d, 190, t, 0.25, { type: "square", vol: 0.08, lp: 900 }); },
+    dodge(t, d) { noise(d, t, 0.45, { type: "bandpass", f0: 1800, f1: 400, q: 0.8, vol: 0.3, attack: 0.02 }); },
+    shield(t, d) { tone(d, 330, t, 0.3, { type: "triangle", vol: 0.18, slideTo: 190 }); noise(d, t, 0.12, { type: "bandpass", f0: 2400, q: 2, vol: 0.12 }); },
+    shieldsUp(t, d) { tone(d, 260, t, 0.5, { type: "triangle", vol: 0.09, slideTo: 520, attack: 0.1 }); },
+    pickup(t, d) { clank(d, t, 0.12); tone(d, 620, t + 0.05, 0.14, { type: "triangle", vol: 0.1 }); },
+    arm(t, d) { for (let i = 0; i < 4; i++) tone(d, 1100, t + i * 0.16, 0.06, { type: "square", vol: 0.07, lp: 2600 }); },
+    down(t, d) { tone(d, 160, t, 1.6, { type: "sawtooth", vol: 0.2, slideTo: 30, lp: 600, release: 1 }); },
+    steam(t, d) { noise(d, t, 1.8, { type: "highpass", f0: 2600, vol: 0.09, attack: 0.1, release: 0.6 }); },
+    switch(t, d) { noise(d, t, 0.03, { type: "bandpass", f0: 1700, q: 1.5, vol: 0.3 }); tone(d, 150, t, 0.06, { vol: 0.25 }); },
+    air(t, d) { noise(d, t, 1.2, { type: "bandpass", f0: 1200, f1: 3000, q: 0.6, vol: 0.16, attack: 0.2, release: 0.6 }); },
+    shock(t, d) { SFX.spark(t, d); tone(d, 90, t, 0.4, { type: "sawtooth", vol: 0.3, slideTo: 40, lp: 1200 }); noise(d, t, 0.2, { type: "highpass", f0: 2500, vol: 0.3 }); },
+    spotted(t, d) { for (const [f, k] of [[392, 0], [415, 0.02], [588, 0.05]]) tone(d, f, t + k, 0.7, { type: "sawtooth", vol: 0.1, lp: 1800, attack: 0.01, release: 0.5 }); },
     boost(t, d) {
       noise(d, t, 1.6, { type: "bandpass", f0: 300, f1: 3500, q: 0.9, vol: 0.3, attack: 0.25, release: 1 });
       tone(d, 60, t, 1.2, { type: "sawtooth", vol: 0.1, slideTo: 200, lp: 500, attack: 0.3 });
     },
   };
+
+  // Combat percussion at 126 bpm: low toms on a lopsided bar, a bass pulse,
+  // and a dry tick. Scheduled a little ahead so frame hitches don't show.
+  function tickDrums(now) {
+    const k = smooth.threat;
+    drums.gain.setTargetAtTime(current === "flight" ? k : 0, now, 0.3);
+    if (current !== "flight" || k < 0.05) { beatAt = 0; return; }
+    if (beatAt < now) { beatAt = now + 0.05; }
+    while (beatAt < now + 0.2) {
+      const s = beatN++ % 16, t = beatAt;
+      if ([0, 3, 6, 10, 12].includes(s)) tone(drums, s === 0 ? 98 : 78, t, 0.3, { vol: 0.75, slideTo: 40, attack: 0.002, release: 0.25 });
+      if (s === 4 || s === 12) noise(drums, t, 0.16, { type: "bandpass", f0: 1500, q: 0.6, vol: 0.3 });
+      if (s % 2 === 0) noise(drums, t, 0.03, { type: "highpass", f0: 7000, vol: 0.07 });
+      const bar = Math.floor(beatN / 32) % 4;
+      if (s % 4 !== 1) tone(drums, midi([26, 26, 22, 24][bar] + 12), t, 0.12, { type: "sawtooth", vol: 0.2, lp: 420, attack: 0.004 });
+      beatAt += 60 / 126 / 4;
+    }
+  }
 
   // ---------- public ----------
 
@@ -435,7 +481,7 @@ export function createAudio() {
     comp.attack.value = 0.01;
     comp.release.value = 0.3;
     comp.connect(muteGain);
-    master = gainNode(0.8, comp);
+    master = gainNode(level, comp);
     musicBus = gainNode(0.22, master);
     sfxBus = gainNode(0.7, master);
     reverb = ctx.createConvolver();
@@ -446,6 +492,12 @@ export function createAudio() {
     sfxBus.connect(gainNode(0.22, reverbSend));
     noiseBuf = makeNoise("white");
     brownBuf = makeNoise("brown");
+    drums = gainNode(0, master);
+    drums.connect(gainNode(0.12, reverbSend));
+    const cutBand = filter("bandpass", 420, 4, (cutter = gainNode(0, sfxBus)));
+    osc("sawtooth", 104, cutBand);
+    osc("sawtooth", 157, cutBand);
+    lfo(7.3, 160, cutBand.frequency);
     layers.station = buildStation();
     layers.derelict = buildDerelict();
     layers.flight = buildFlight();
@@ -481,8 +533,15 @@ export function createAudio() {
       applyMode();
     },
     sfx(name) {
-      if (!started || muted || !SFX[name]) return;
+      if (!started || muted || ctx.state !== "running" || !SFX[name]) return;
       SFX[name](ctx.currentTime + 0.01, sfxBus);
+    },
+    volume(v) {
+      level = v;
+      if (started) master.gain.setTargetAtTime(v, ctx.currentTime, 0.03);
+    },
+    pause(on) {
+      if (started) on ? ctx.suspend() : ctx.resume();
     },
     set(param, value) {
       if (param in params) params[param] = +value || 0;
@@ -493,6 +552,9 @@ export function createAudio() {
       const k = 1 - Math.exp(-dt * 4);
       smooth.throttle += (params.throttle - smooth.throttle) * k;
       smooth.boost += (params.boost - smooth.boost) * (1 - Math.exp(-dt * 2.5));
+      smooth.threat += (params.threat - smooth.threat) * (1 - Math.exp(-dt * 1.5));
+      tickDrums(now);
+      cutter.gain.setTargetAtTime(current === "derelict" ? params.cutter * 0.3 : 0, now, 0.1);
       if (flight) {
         const th = smooth.throttle, b = smooth.boost;
         const pitch = 45 * (1 + th * 0.9 + b * 0.5);

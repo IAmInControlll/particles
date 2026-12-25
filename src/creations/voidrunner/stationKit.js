@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { canvasTexture, panelTextures, glowTexture, rng } from "./kit.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { canvasTexture, glowTexture, rng } from "./kit.js";
+import { surface, prop } from "./models.js";
 
 // Building blocks for Anchor Station: a static-geometry batcher with XZ
 // collision, the material palette, room shells with shared door gaps,
@@ -20,8 +22,9 @@ function tiledBox(w, h, d, tile, ou, ov) {
   return g;
 }
 
-// Static geometry is queued per material and merged into one mesh each on
-// flush(), so a room full of props costs a handful of draw calls.
+// Static geometry is queued per material and per 12 m square of deck, and
+// merged on flush(), so a room costs a handful of draw calls and the rooms
+// behind you cost none.
 // Positions are (x, bottomY, z) for boxes and upright cylinders.
 export function createBuilder(scene) {
   const batches = new Map();
@@ -40,14 +43,25 @@ export function createBuilder(scene) {
       o3.rotation.set(rx, ry, rz);
       o3.updateMatrix();
       g.applyMatrix4(o3.matrix).applyMatrix4(cur());
-      let list = batches.get(mat);
-      if (!list) batches.set(mat, (list = []));
-      list.push(g);
+      const p = o3.position.applyMatrix4(cur()), key = `${mat.uuid}|${Math.round(p.x / 12)}|${Math.round(p.z / 12)}`;
+      if (!batches.has(key)) batches.set(key, { mat, list: [] });
+      batches.get(key).list.push(g);
     },
     box(mat, w, h, d, x, y, z, o = {}) {
       const g = mat.userData.tile ? tiledBox(w, h, d, mat.userData.tile, r(), r()) : new THREE.BoxGeometry(w, h, d);
       B.geo(mat, g, x, y + h / 2, z, o.rx || 0, o.ry || 0, o.rz || 0);
       if (o.solid) B.solid(x, z, w, d, o.ry || 0);
+    },
+    // cushions, mattresses, worktops: a box with its edges worn round
+    soft(mat, w, h, d, x, y, z, o = {}) {
+      B.geo(mat, new RoundedBoxGeometry(w, h, d, 3, o.r ?? Math.min(w, h, d) * 0.4), x, y + h / 2, z, o.rx || 0, o.ry || 0, o.rz || 0);
+    },
+    // a modelled prop standing at (x, y, z); solid by default when on the floor
+    put(name, x, z, ry = 0, { y = 0, solid = y === 0, ...o } = {}) {
+      const p = prop(name, o);
+      B.place(p, x, y, z, ry);
+      if (solid) B.solid(x, z, p.size.x, p.size.z, ry);
+      return p;
     },
     cyl(mat, rad, h, x, y, z, o = {}) {
       const g = new THREE.CylinderGeometry(o.top ?? rad, rad, h, o.seg ?? 14, 1, !!o.open);
@@ -91,7 +105,7 @@ export function createBuilder(scene) {
       return obj;
     },
     flush() {
-      for (const [mat, list] of batches) {
+      for (const { mat, list } of batches.values()) {
         const merged = mergeGeometries(list.map((g) => (g.index ? g.toNonIndexed() : g)));
         for (const g of list) g.dispose();
         const mesh = new THREE.Mesh(merged, mat);
@@ -99,7 +113,6 @@ export function createBuilder(scene) {
         mesh.castShadow = lit && !mat.userData.noCast;
         mesh.receiveShadow = lit;
         mesh.matrixAutoUpdate = false;
-        mesh.frustumCulled = false;
         if (mat.userData.order) mesh.renderOrder = mat.userData.order;
         scene.add(mesh);
       }
@@ -125,25 +138,19 @@ export function createMats() {
         m.userData.order = 2;
         return m;
       }),
-    panel(opts, { rough = 0.8, metal = 0.25, tile = 2.4, bump = 1.2, color = "#ffffff" } = {}) {
-      const t = panelTextures(opts);
-      const m = new THREE.MeshStandardMaterial({ map: t.map, roughnessMap: t.rough, bumpMap: t.rough, bumpScale: bump, roughness: rough, metalness: metal, color });
-      m.userData.tile = tile;
-      return m;
-    },
   };
 
-  M.wallWarm = M.panel({ base: "#8a7a66", seam: "#3a3229", seed: 11 }, { tile: 2.2 });
-  M.wallCorr = M.panel({ base: "#7b7b74", seam: "#2c2e2f", seed: 5 }, { tile: 2.4 });
-  M.wallMess = M.panel({ base: "#93896f", seam: "#3d3a2e", seed: 21, cells: 3 }, { tile: 2.6 });
-  M.wallDark = M.panel({ base: "#39434e", seam: "#161b21", seed: 31 }, { tile: 2.4, metal: 0.4 });
-  M.wallBay = M.panel({ base: "#646a6c", seam: "#24282b", seed: 41, stripes: true }, { tile: 3.2, metal: 0.35 });
-  M.wallHangar = M.panel({ base: "#566068", seam: "#1d2226", seed: 51, cells: 3 }, { tile: 5, metal: 0.45, rough: 0.75 });
-  M.floorDeck = M.panel({ base: "#41464b", seam: "#15181b", seed: 61, cells: 5, stripes: true }, { tile: 2.4, rough: 0.55, metal: 0.6 });
-  M.floorWarm = M.panel({ base: "#4d443b", seam: "#1c1814", seed: 71, cells: 5 }, { tile: 2, rough: 0.6, metal: 0.4 });
-  M.floorHangar = M.panel({ base: "#33383d", seam: "#101214", seed: 81, cells: 4 }, { tile: 5, rough: 0.5, metal: 0.65 });
-  M.floorDark = M.panel({ base: "#2a3037", seam: "#0c0e11", seed: 67, cells: 4 }, { tile: 2.4, rough: 0.5, metal: 0.55 });
-  M.ceil = M.panel({ base: "#2b2e31", seam: "#0d0e10", seed: 91, cells: 3 }, { tile: 3, rough: 0.9, metal: 0.2 });
+  M.wallWarm = surface("green_metal_rust", { color: "#c9b592", tile: 2.6, metal: 0.15, rough: 0.9 });
+  M.wallCorr = surface("metal_plate_02", { color: "#b4b5ab", tile: 2.4, metal: 0.1, rough: 1.7 });
+  M.wallMess = surface("green_metal_rust", { color: "#b9bd9c", tile: 3, metal: 0.15, rough: 0.9 });
+  M.wallDark = surface("metal_plate_02", { color: "#6b7d8a", tile: 3, metal: 0.1, rough: 1.7 });
+  M.wallBay = surface("factory_wall", { color: "#9aa09c", tile: 3, metal: 0.25, rough: 0.9 });
+  M.wallHangar = surface("factory_wall", { color: "#a5b0b3", tile: 4, metal: 0.3, rough: 0.9 });
+  M.floorDeck = surface("metal_plate", { color: "#777d80", tile: 1.4, metal: 0.6, rough: 0.8 });
+  M.floorWarm = surface("rubber_tiles", { color: "#b9a68e", tile: 2 });
+  M.floorDark = surface("rubber_tiles", { color: "#8f9aa3", tile: 2 });
+  M.floorHangar = surface("hangar_concrete_floor", { color: "#ffffff", tile: 5, metal: 0 });
+  M.ceil = surface("metal_plate_02", { color: "#5a5e5e", tile: 3, metal: 0.1, rough: 2 });
 
   M.floorMess = new THREE.MeshStandardMaterial({
     map: canvasTexture(256, 256, (g) => {
@@ -174,9 +181,9 @@ export function createMats() {
   });
   M.hazard.userData.tile = 0.6;
 
-  M.metal = M.paint("#3a3f44", 0.42, 0.85);
-  M.dark = M.paint("#17191c", 0.55, 0.6);
-  M.steel = M.paint("#9aa1a6", 0.3, 0.9);
+  M.metal = surface("green_metal_rust", { color: "#6b7175", tile: 1.6, metal: 0.7, rough: 0.7, bump: 0.5 });
+  M.dark = surface("metal_plate_02", { color: "#30343a", tile: 1.8, metal: 0.4, rough: 0.8, bump: 0.6 });
+  M.steel = surface("green_metal_rust", { color: "#c9ced0", tile: 1.6, metal: 0.85, rough: 0.5, bump: 0.4 });
   M.rubber = M.paint("#0e0f10", 0.95, 0);
   M.orange = M.paint("#c8641e", 0.5, 0.25);
   M.yellow = M.paint("#d9a11b", 0.5, 0.25);
@@ -186,7 +193,6 @@ export function createMats() {
   M.white = M.paint("#e6e8e6", 0.55, 0.05);
   M.navy = M.paint("#232c40", 0.8, 0);
   M.wood = M.paint("#6e4a2c", 0.65, 0);
-  M.leaf = M.paint("#2f8a3c", 0.8, 0);
   M.glass = new THREE.MeshStandardMaterial({ color: "#9fd6ff", transparent: true, opacity: 0.1, roughness: 0.04, metalness: 0.9, depthWrite: false });
   M.glass.userData.noCast = true;
   return M;
@@ -195,31 +201,35 @@ export function createMats() {
 // Door and window gaps are shared: every room shell that has a wall on a
 // gap's line cuts it, so adjoining rooms always agree on their openings.
 // gap = { axis: "x" | "z" (the direction the wall runs), at, a, b, h, sill?, block? }
-export function shell(B, gaps, room, wallMat, floorMat, ceilMat) {
+// `line({axis, line, into, a, b, h})` is called for every full-height stretch
+// so the caller can put structure on it (see bulkhead.js).
+export function shell(B, gaps, room, wallMat, floorMat, ceilMat, line) {
   const { x0, x1, z0, z1, h } = room;
   B.box(floorMat, x1 - x0, 0.2, z1 - z0, (x0 + x1) / 2, -0.2, (z0 + z1) / 2);
   B.box(ceilMat, x1 - x0 + SKIN * 2, 0.2, z1 - z0 + SKIN * 2, (x0 + x1) / 2, h, (z0 + z1) / 2);
   const sides = [
-    ["x", z0 - SKIN / 2, x0 - SKIN, x1 + SKIN],
-    ["x", z1 + SKIN / 2, x0 - SKIN, x1 + SKIN],
-    ["z", x0 - SKIN / 2, z0, z1],
-    ["z", x1 + SKIN / 2, z0, z1],
+    ["x", z0 - SKIN / 2, x0 - SKIN, x1 + SKIN, 1],
+    ["x", z1 + SKIN / 2, x0 - SKIN, x1 + SKIN, -1],
+    ["z", x0 - SKIN / 2, z0, z1, 1],
+    ["z", x1 + SKIN / 2, z0, z1, -1],
   ];
-  for (const [axis, line, from, to] of sides) {
+  for (const [axis, at, from, to, into] of sides) {
     const seg = (a, b, y0, y1, collide) => {
       if (b - a < 0.01 || y1 - y0 < 0.01) return;
       const mid = (a + b) / 2;
-      if (axis === "x") B.box(wallMat, b - a, y1 - y0, SKIN, mid, y0, line);
-      else B.box(wallMat, SKIN, y1 - y0, b - a, line, y0, mid);
-      if (collide) axis === "x" ? B.block(a, b, line - SKIN / 2, line + SKIN / 2) : B.block(line - SKIN / 2, line + SKIN / 2, a, b);
+      if (axis === "x") B.box(wallMat, b - a, y1 - y0, SKIN, mid, y0, at);
+      else B.box(wallMat, SKIN, y1 - y0, b - a, at, y0, mid);
+      if (!collide) return;
+      axis === "x" ? B.block(a, b, at - SKIN / 2, at + SKIN / 2) : B.block(at - SKIN / 2, at + SKIN / 2, a, b);
+      line?.({ axis, line: at + (into * SKIN) / 2, into, a, b, h });
     };
-    const cut = gaps.filter((g) => g.axis === axis && Math.abs(g.at - line) < 0.2 && g.b > from && g.a < to).sort((p, q) => p.a - q.a);
+    const cut = gaps.filter((g) => g.axis === axis && Math.abs(g.at - at) < 0.2 && g.b > from && g.a < to).sort((p, q) => p.a - q.a);
     let c = from;
     for (const g of cut) {
       seg(c, g.a, 0, h, true);
       seg(g.a, g.b, g.h, h, false);
       if (g.sill) seg(g.a, g.b, 0, g.sill, false);
-      if (g.sill || g.block) axis === "x" ? B.block(g.a, g.b, line - SKIN / 2, line + SKIN / 2) : B.block(line - SKIN / 2, line + SKIN / 2, g.a, g.b);
+      if (g.sill || g.block) axis === "x" ? B.block(g.a, g.b, at - SKIN / 2, at + SKIN / 2) : B.block(at - SKIN / 2, at + SKIN / 2, g.a, g.b);
       c = g.b;
     }
     seg(c, to, 0, h, true);
@@ -255,15 +265,14 @@ export function plaque(text, { w = 1.6, h = 0.36, fg = "#ffb347", bg = "#101316"
   const cw = Math.round(w * px), ch = Math.round(h * px);
   const tex = canvasTexture(cw, ch, (g) => {
     if (!clear) {
-      roundRect(g, 2, 2, cw - 4, ch - 4, ch * 0.12);
-      g.fillStyle = bg; g.fill();
-      g.strokeStyle = fg; g.globalAlpha = 0.55; g.lineWidth = 3; g.stroke(); g.globalAlpha = 1;
+      g.fillStyle = "#ddd0ae"; g.fillRect(0, 0, cw, ch);
+      g.fillStyle = fg === "#59e0e8" ? "#2f6f7a" : fg === "#7cf0a8" ? "#4c7a4a" : "#c4551c"; g.fillRect(0, ch * 0.86, cw, ch * 0.14);
     }
     const pad = ch * 0.3;
     let tx = cw / 2;
     if (arrow) {
       const ax = arrow === "l" ? pad + ch * 0.12 : cw - pad - ch * 0.12, s = ch * 0.2;
-      g.strokeStyle = fg; g.lineWidth = ch * 0.09; g.lineCap = "round"; g.lineJoin = "round";
+      g.strokeStyle = "#1d1c19"; g.lineWidth = ch * 0.09; g.lineCap = "round"; g.lineJoin = "round";
       g.beginPath();
       if (arrow === "l") { g.moveTo(ax + s * 0.6, ch / 2 - s); g.lineTo(ax - s * 0.6, ch / 2); g.lineTo(ax + s * 0.6, ch / 2 + s); }
       else if (arrow === "r") { g.moveTo(ax - s * 0.6, ch / 2 - s); g.lineTo(ax + s * 0.6, ch / 2); g.lineTo(ax - s * 0.6, ch / 2 + s); }
@@ -271,7 +280,7 @@ export function plaque(text, { w = 1.6, h = 0.36, fg = "#ffb347", bg = "#101316"
       g.stroke();
       tx += arrow === "l" ? ch * 0.22 : -ch * 0.22;
     }
-    g.fillStyle = fg;
+    g.fillStyle = clear ? fg : "#1d1c19";
     g.textAlign = "center"; g.textBaseline = "middle";
     const size = sub ? ch * 0.42 : ch * 0.52;
     g.font = `700 ${size}px 'Bahnschrift', 'Segoe UI', sans-serif`;
@@ -283,7 +292,7 @@ export function plaque(text, { w = 1.6, h = 0.36, fg = "#ffb347", bg = "#101316"
       g.fillText(sub, tx, ch * 0.76, cw - pad * 2);
     }
   });
-  const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: new THREE.Color(k, k, k), transparent: clear, depthWrite: !clear });
+  const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: new THREE.Color().setScalar(clear ? k : k * 0.42), transparent: clear, depthWrite: !clear });
   return new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
 }
 
@@ -519,7 +528,7 @@ export function shaft(w, len, color, opacity = 0.2) {
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `uniform vec3 uCol; uniform float uOp; varying vec2 vUv;
       void main(){ float e = smoothstep(0.0, 0.3, vUv.x) * smoothstep(1.0, 0.7, vUv.x);
-        float a = uOp * e * pow(vUv.y, 1.6) * smoothstep(1.0, 0.94, vUv.y); gl_FragColor = vec4(uCol * a, 1.0); }`,
+        float a = uOp * e * pow(max(vUv.y, 0.0), 1.6) * smoothstep(1.0, 0.94, vUv.y); gl_FragColor = vec4(uCol * a, 1.0); }`,
     blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, len), mat);
@@ -533,20 +542,13 @@ export function forceField(w, h) {
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */ `
       uniform float uTime; uniform vec2 uSize; varying vec2 vUv;
-      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       void main(){
         vec2 p = vUv * uSize;
         vec2 d = min(vUv, 1.0 - vUv) * uSize;
         float edge = exp(-min(d.x, d.y) * 1.6);
-        vec2 hc = p * vec2(1.6, 2.77);
-        hc.x += step(1.0, mod(hc.y, 2.0)) * 0.5;
-        vec2 cell = abs(fract(hc) - 0.5);
-        float line = smoothstep(0.44, 0.5, max(cell.x, cell.y));
-        float tw = hash(floor(hc)) ;
-        float pulse = 0.5 + 0.5 * sin(uTime * (0.6 + tw * 1.8) + tw * 40.0);
         float sweep = exp(-abs(fract(vUv.y * 1.0 - uTime * 0.07) - 0.5) * 26.0);
         float ripple = 0.5 + 0.5 * sin(p.x * 0.9 + sin(p.y * 0.7 + uTime * 0.8) * 2.0 - uTime * 0.6);
-        float a = 0.012 + edge * 0.55 + line * (0.035 + 0.05 * pulse) + sweep * 0.07 + ripple * 0.012 + step(0.985, tw * pulse) * 0.12;
+        float a = 0.012 + edge * 0.3 + sweep * 0.05 + ripple * 0.02;
         gl_FragColor = vec4(vec3(0.25, 0.85, 1.0) * a, 1.0);
       }`,
     blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, side: THREE.DoubleSide,
