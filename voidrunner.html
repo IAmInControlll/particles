@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voidrunner - The Blackbird Signal</title>
+<link rel="icon" href="data:,">
+<script type="importmap">
+{ "imports": {
+  "three": "./vendor/three/build/three.module.min.js",
+  "three/addons/": "./vendor/three/addons/"
+} }
+</script>
+<style>
+  :root { --ink: #d9e6ea; --dim: #7d939a; --acc: #ffb347; --cy: #6fe3ff; --red: #ff5a4e; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #020306; color: var(--ink);
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif; user-select: none; }
+  canvas#gl { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  .layer { position: fixed; inset: 0; pointer-events: none; }
+  .mono { font-family: ui-monospace, Consolas, monospace; letter-spacing: .06em; }
+
+  #fade { background: #000; opacity: 1; transition: opacity .6s ease; z-index: 40; }
+
+  #title { z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    pointer-events: auto; background: radial-gradient(ellipse at 50% 60%, rgba(0,0,0,0) 0%, rgba(0,0,0,.65) 80%);
+    transition: opacity .8s; }
+  #title h1 { margin: 0; font-weight: 200; font-size: clamp(42px, 9vw, 120px); letter-spacing: .42em;
+    padding-left: .42em; color: #fff; text-shadow: 0 0 30px rgba(255,179,71,.55), 0 0 2px #fff; }
+  #title h2 { margin: .4em 0 2.6em; font-weight: 300; letter-spacing: .5em; color: var(--acc); font-size: 13px; text-transform: uppercase; }
+  #title button { pointer-events: auto; background: none; color: var(--ink); border: 1px solid rgba(255,255,255,.35);
+    padding: 12px 38px; font: 13px/1 ui-monospace, Consolas, monospace; letter-spacing: .3em; cursor: pointer;
+    text-transform: uppercase; transition: all .2s; }
+  #title button:hover { border-color: var(--acc); color: var(--acc); box-shadow: 0 0 24px rgba(255,179,71,.3); }
+  #title .keys { margin-top: 2.4em; color: var(--dim); font-size: 12px; text-align: center; line-height: 2; }
+  #title .keys b { color: var(--ink); font-weight: 500; border: 1px solid #3a4a50; padding: 1px 6px; border-radius: 3px; margin: 0 2px; }
+
+  #crawl { z-index: 45; display: none; align-items: center; justify-content: center; background: #000; }
+  #crawl p { max-width: 640px; padding: 0 24px; font-size: clamp(16px, 2.2vw, 21px); font-weight: 300; line-height: 1.8;
+    color: #cfdade; opacity: 0; transition: opacity 1.2s; text-align: center; }
+
+  #objective { z-index: 20; left: 28px; top: 24px; right: auto; bottom: auto; max-width: 360px; }
+  #objective .k { font-size: 11px; color: var(--acc); letter-spacing: .3em; text-transform: uppercase; }
+  #objective .t { font-size: 15px; color: #fff; margin-top: 2px; text-shadow: 0 1px 8px #000; }
+  #objective.flash .t { animation: objflash 1.6s ease; }
+  @keyframes objflash { 0% { color: var(--acc); transform: translateX(8px); opacity: 0 } 30% { opacity: 1 } 100% { color: #fff; transform: none } }
+
+  #dialog { z-index: 30; left: 50%; bottom: 7vh; top: auto; right: auto; transform: translateX(-50%);
+    width: min(760px, calc(100vw - 32px)); opacity: 0; transition: opacity .25s, transform .25s; }
+  #dialog.on { opacity: 1; }
+  #dialog .box { background: linear-gradient(180deg, rgba(6,10,14,.82), rgba(4,6,9,.92)); border-left: 3px solid var(--sc, var(--acc));
+    padding: 14px 20px 16px; backdrop-filter: blur(6px); box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+  #dialog .who { font-size: 11px; letter-spacing: .3em; text-transform: uppercase; color: var(--sc, var(--acc)); }
+  #dialog .line { font-size: 17px; margin-top: 4px; min-height: 1.5em; }
+  #dialog .more { position: absolute; right: 14px; bottom: 8px; font-size: 11px; color: var(--dim); letter-spacing: .2em; }
+
+  #prompt { z-index: 25; left: 50%; top: 58%; right: auto; bottom: auto; transform: translateX(-50%);
+    font-size: 13px; letter-spacing: .12em; color: #fff; opacity: 0; transition: opacity .15s; text-shadow: 0 0 8px #000; white-space: nowrap; }
+  #prompt b { border: 1px solid rgba(255,255,255,.6); padding: 1px 7px; border-radius: 3px; margin-right: 8px; color: var(--acc); }
+  #prompt.on { opacity: 1; }
+  #reticle { z-index: 24; left: 50%; top: 50%; right: auto; bottom: auto; width: 4px; height: 4px; margin: -2px 0 0 -2px;
+    border-radius: 50%; background: rgba(255,255,255,.75); box-shadow: 0 0 6px rgba(0,0,0,.8); display: none; }
+
+  #toast { z-index: 26; left: 50%; top: 18%; right: auto; bottom: auto; transform: translateX(-50%); font-size: 13px; letter-spacing: .35em;
+    text-transform: uppercase; color: var(--cy); opacity: 0; transition: opacity .4s; text-shadow: 0 0 14px rgba(111,227,255,.6); }
+  #toast.on { opacity: 1; }
+
+  #hud { z-index: 22; }
+  #hud .bars { position: absolute; right: 28px; bottom: 28px; width: 220px; }
+  #hud .bar { margin-top: 8px; font-size: 11px; letter-spacing: .25em; color: var(--dim); }
+  #hud .bar i { display: block; height: 3px; background: rgba(255,255,255,.12); margin-top: 3px; }
+  #hud .bar i s { display: block; height: 100%; width: 100%; background: var(--c, var(--cy)); box-shadow: 0 0 8px var(--c, var(--cy)); text-decoration: none; transition: width .2s; }
+  #hud .readout { position: absolute; left: 28px; bottom: 28px; font-size: 12px; color: var(--dim); white-space: pre; }
+  #hud svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+
+  #endcard { z-index: 48; display: none; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,.86); }
+  #endcard h1 { font-weight: 200; letter-spacing: .4em; margin: 0 0 .3em; }
+  #endcard p { color: var(--dim); max-width: 520px; text-align: center; }
+  #endcard button { pointer-events: auto; margin-top: 2em; background: none; color: var(--ink); border: 1px solid #555; padding: 10px 30px; cursor: pointer; letter-spacing: .3em; }
+
+  #err { z-index: 60; display: none; align-items: center; justify-content: center; background: #000; color: var(--red); }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud" class="layer mono"></div>
+<div id="objective" class="layer"><div class="k"></div><div class="t"></div></div>
+<div id="reticle" class="layer"></div>
+<div id="prompt" class="layer mono"></div>
+<div id="toast" class="layer mono"></div>
+<div id="dialog" class="layer"><div class="box"><div class="who"></div><div class="line"></div><div class="more mono">SPACE</div></div></div>
+<div id="fade" class="layer"></div>
+<div id="crawl" class="layer"><p></p></div>
+<div id="endcard" class="layer"></div>
+<div id="title" class="layer">
+  <h1>VOIDRUNNER</h1>
+  <h2>The Blackbird Signal</h2>
+  <button id="start">Begin</button>
+  <div class="keys">
+    <b>W A S D</b> move / throttle &nbsp; <b>Mouse</b> look / steer &nbsp; <b>E</b> interact &nbsp; <b>Space</b> advance dialogue<br>
+    Flight: <b>Shift</b> boost &nbsp; <b>Q E</b> roll &nbsp; <b>Click</b> fire &nbsp; <b>F</b> dock
+  </div>
+</div>
+<div id="err" class="layer mono">WebGL2 is required.</div>
+<script type="module" src="src/pages/voidrunner.js"></script>
+</body>
+</html>

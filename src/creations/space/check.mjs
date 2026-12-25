@@ -906,6 +906,122 @@ const SCEN = {
         rafMean: +(r.reduce((a, b) => a + b, 0) / r.length).toFixed(2), rafP95: +r[(r.length * 0.95) | 0].toFixed(2) };
     })()`],
   ],
+  // perf: full baseline profile for the redesign fork - per-step JS cost
+  // percentiles (the honest signal; headless rAF is vsync-capped), rAF
+  // cadence, heap, particle count. Same sample in cockpit and chase.
+  perf: (() => {
+    const S0 = `(() => {
+      const f = __pf, g = f.frame, m = window.__perf = { js: [], raf: [], last: 0 };
+      f.frame = (T, dt) => { const t0 = performance.now(); g(T, dt); m.js.push(performance.now() - t0); };
+      const tick = (t) => { if (m.last) m.raf.push(t - m.last); m.last = t; if (m.raf.length < 600) requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+      return 1;
+    })()`;
+    const S1 = `(() => {
+      const m = window.__perf;
+      const q = (a, p) => { const s = a.slice().sort((x, y) => x - y); return s.length ? +s[Math.min(s.length - 1, (s.length * p) | 0)].toFixed(2) : null; };
+      return { N: __pf.N, frames: m.js.length, view: __space.view,
+        jsP50: q(m.js, 0.5), jsP95: q(m.js, 0.95), jsP99: q(m.js, 0.99), jsMax: +Math.max(...m.js).toFixed(2),
+        rafP50: q(m.raf, 0.5), rafP95: q(m.raf, 0.95), rafP99: q(m.raf, 0.99),
+        heapMB: performance.memory ? +(performance.memory.usedJSHeapSize / 1048576).toFixed(1) : null };
+    })()`;
+    return [
+      ["reload"], [1500],
+      ["probe", "clock", "({dtMax: PF.CFG.dtMax, timeScale: PF.CFG.timeScale, fpsRef: 180, pauseApi: typeof __pf.pause})"],
+      ["eval", "window.__space.auto = true"], [2500],
+      ["eval", S0], [6000],
+      ["probe", "cockpit", S1],
+      ["goto", "?ship=kestrel&view=chase"], [2000],
+      ["eval", "window.__space.auto = true"], [2500],
+      ["eval", S0], [6000],
+      ["probe", "chase", S1],
+      ["eval", "localStorage.removeItem('space.view')"],
+    ];
+  })(),
+  // runtime: A02 fork contract - boot, resize, real GL context loss and
+  // restore (WEBGL_lose_context), then a post-restore frame to prove the
+  // field still draws through the game-owned runtime.
+  runtime: [
+    ["reload"], [1500],
+    ["probe", "boot", "({N: __pf.N, ok: __pf.ok, T: +__pf.T.toFixed(1)})"],
+    ["viewport", 1200, 700], [700],
+    ["probe", "resized", "({w: __pf.canvas.width, unit: +__pf.unit.toFixed(1), T: +__pf.T.toFixed(1)})"],
+    ["eval", `(() => { const gl = __pf.canvas.getContext("webgl");
+      window.__lose = gl.getExtension("WEBGL_lose_context");
+      window.__lose.loseContext(); return gl.isContextLost(); })()`],
+    [400],
+    ["probe", "lost", "__pf.canvas.getContext('webgl').isContextLost()"],
+    ["eval", "window.__lose.restoreContext()"], [800],
+    ["probe", "restored", "({lost: __pf.canvas.getContext('webgl').isContextLost(), ok: __pf.ok, T: +__pf.T.toFixed(1)})"],
+    ["shot", "runtime-restored"],
+    ["viewport", 1600, 900],
+  ],
+  // det: same seed -> identical course across reloads. Snapshot the gate
+  // layout, reload, compare. Snapshot runs ~500ms in, well before the ship
+  // can reach the first gate and trigger a recycle. bx/z/kind are the
+  // static layout: drift-kind gates animate g.x around bx every frame,
+  // so comparing x would measure frame phase, not determinism.
+  det: [
+    ["reload"], [500],
+    ["eval", `localStorage.__det = JSON.stringify(__space.course.gates.map(g => [g.bx | 0, g.z | 0, g.kind]))`],
+    ["reload"], [500],
+    ["probe", "same", "JSON.stringify(__space.course.gates.map(g => [g.bx | 0, g.z | 0, g.kind])) === localStorage.__det"],
+    ["probe", "gates", "localStorage.__det"],
+    ["eval", "delete localStorage.__det"],
+  ],
+  // pause: KeyP freezes the sim (cam.z stops advancing, ctx switches out),
+  // second KeyP resumes. Held keys must not stick through the pause.
+  pause: [
+    ["goto", "?ship=kestrel&view=chase"], [1500],
+    ["eval", "window.__space.auto = true"], [1200],
+    ["probe", "flying", "({z: __space.cam.z | 0, ctx: __space.input.ctx()})"],
+    ["key", "KeyP", 60], [200],
+    ["probe", "paused", "({paused: __space.clock.paused(), z: __space.cam.z | 0})"],
+    [1200],
+    ["probe", "still", "__space.cam.z | 0"],
+    ["key", "KeyP", 60], [400],
+    ["probe", "resumed", "({paused: __space.clock.paused(), z: __space.cam.z | 0, ctx: __space.input.ctx()})"],
+  ],
+  // saves: versioned doc round-trip, corrupt-primary falls back to the
+  // backup without losing the file, arcade board untouched
+  saves: [
+    ["reload"], [1500],
+    ["eval", `__space.state.set({ view: "chase", best: 4242 }, "test")`],
+    ["reload"], [1500],
+    ["probe", "persisted", "({view: __space.state.doc.view, best: __space.state.doc.best})"],
+    ["eval", `localStorage.setItem("voidrunner.save", "{corrupt")`],
+    ["reload"], [1500],
+    ["probe", "corrupt", "({view: __space.state.doc.view, best: __space.state.doc.best, bakKept: !!localStorage.getItem('voidrunner.save.bak')})"],
+    ["probe", "boardKept", "!!localStorage.getItem('space.board')"],
+    ["eval", `__space.state.set({ view: "cockpit" }, "test")`],
+  ],
+  // interior: T1 room engine - boots on-foot, WASD moves the player only
+  // (ship stays parked), walls block, prompt/use/exit work
+  interior: [
+    ["goto", "?interior=bay"], [1500],
+    ["probe", "phase", "__space.run.phase"],
+    ["probe", "ctx", "__space.input.ctx()"],
+    ["probe", "pos0", "[+__space.interior.p.x.toFixed(2), +__space.interior.p.y.toFixed(2)]"],
+    ["shot", "interior-bay"],
+    // held W must not move the ship - cam stays parked all through interior
+    ["eval", "__space.keys.KeyW = true"], [900],
+    ["probe", "moved", "({x: +__space.interior.p.x.toFixed(2), y: +__space.interior.p.y.toFixed(2), camZ: __space.cam.z | 0})"],
+    // wall: walking left past the corridor's west edge clamps at x ~1.3
+    ["eval", "__space.keys.KeyW = false; __space.keys.KeyA = true"], [1600],
+    ["probe", "wallStop", "+__space.interior.p.x.toFixed(2)"],
+    ["eval", "__space.keys.KeyA = false"], [200],
+    // prompt + use on the north-room crate at tile (3,3)
+    ["eval", "__space.interior.p.x = 3.2; __space.interior.p.y = 3.8"], [400],
+    ["probe", "prompt", "__space.interior.prompt ? __space.interior.prompt.type : null"],
+    ["key", "KeyE", 60], [200],
+    ["probe", "looted", "__space.interior.room.items.find(i => i.ch === 'C' && i.tx === 3.5).used"],
+    // airlock exit at (4.5, 5.5) hands control back to flight
+    ["eval", "__space.interior.p.x = 4.5; __space.interior.p.y = 5.4"], [400],
+    ["probe", "exitPrompt", "__space.interior.prompt ? __space.interior.prompt.type : null"],
+    ["key", "KeyE", 60], [400],
+    ["probe", "exited", "({phase: __space.run.phase, ctx: __space.input.ctx(), active: __space.interior.active})"],
+    ["shot", "interior-exit"],
+  ],
 };
 
 // combat-lead: a fighter strafes at a known velocity (steering overridden each
@@ -1347,7 +1463,7 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 page.on("pageerror", (e) => errors.push(String(e)));
 
-const QS = process.env.SPACE_QS ? `?${process.env.SPACE_QS}` : "";
+const QS = process.env.SPACE_QS ? `?${process.env.SPACE_QS}` : "?pick=1"; // default boot is the hub; pick=1 keeps the legacy picker for the suite
 await page.goto(`${BASE}/space.html${QS}`);
 // the run opens on the ship picker: capture it, preview hull 2 live,
 // then launch on kestrel

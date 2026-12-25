@@ -4,7 +4,7 @@
 import { createSky } from "./sky.js";
 
 export function createCourse(field, cam, PF, layers) {
-  const rnd = PF.rnd;
+  const rnd = PF.streams.world;
   const home = field.home, hcol = field.hcol, snap = field.snap,
     homed = field.homed, size = field.size, noFlock = field.noFlock;
 
@@ -476,6 +476,9 @@ export function createCourse(field, cam, PF, layers) {
   const LEGD = [48000, 62000, 78000];
   const spawnLm = () => {
     lm.seq++;
+    // story gate: the Blackbird only appears once the courier loop has
+    // run - before a first delivery the wreck stays parked far off course
+    if (PF.storyOn && !PF.storyOn()) { lm.x = 9e9; lm.y = 9e9; lm.z = -9e9; return; }
     const b = rnd() * 6.283;
     const lat = 500 + rnd() * 800;
     const ax = LEGD[Math.min(lm.leg, LEGD.length - 1)] * (0.94 + rnd() * 0.12);

@@ -5,7 +5,7 @@
 // world particles outside the panes, so no dot ever forms the ship.
 // kinds: 2 reticle, 5 holo compass (arrow + projector beam)
 export function createCockpit(field, cam, PF, layer, pad) {
-  const rnd = PF.rnd;
+  const rnd = PF.streams.fx;
   const N = layer.hi - layer.lo;
   const home = field.home, hcol = field.hcol, snap = field.snap,
     homed = field.homed, size = field.size, noFlock = field.noFlock,

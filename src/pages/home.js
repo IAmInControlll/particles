@@ -6,6 +6,7 @@ import { PF } from "../engine/index.js";
     { name: "Playground", desc: "every engine constant on a slider", href: "playground.html" },
     { name: "Koi Pond", desc: "feed the fish, hold to pull them", href: "pond.html" },
     { name: "Voidrunner", desc: "rescue the blackbird's crew - a 3-leg campaign in particles", href: "space.html" },
+    { name: "Voidrunner 3D", desc: "the blackbird signal - walk the station, fly the drift, board the wreck", href: "voidrunner.html" },
     { name: "Fray", desc: "particle stick-duel - body mass is health", href: "fighter.html" },
     { name: "Shatter", desc: "throw balls through a glass corridor", href: "shatter.html" },
     { name: "Mirror", desc: "your webcam silhouette as a scene", href: "mirror.html" },

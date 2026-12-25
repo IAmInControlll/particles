@@ -1,5 +1,5 @@
 // space.js - Voidrunner boot. Thin: CFG overrides, field, creation, frame wire.
-import { PF } from "../engine/index.js";
+import { PF } from "../creations/space/runtime/index.js";
 import { createSpace } from "../creations/space/index.js";
 
 (async function () {
@@ -21,11 +21,12 @@ import { createSpace } from "../creations/space/index.js";
   });
 
   PF.reseed(11);
+  PF.streams = PF.createStreams(11);
   // zIndex 6 + transparent: GL rides above the deck canvas (z5) so the
   // particle structure draws on top of the opaque hull backing; cleared
   // alpha lets the backing show where no particles are. deck.cull() keeps
   // world particles out of the hull zone. HUD/overlay DOM stays higher.
-  const field = PF.createField({ N: PF.isMobile() ? 5000 : 15000, zIndex: 6, transparent: true });
+  const field = PF.createField({ N: PF.isMobile() ? 11000 : 15000, zIndex: 6, transparent: true });
   if (!field.ok) {
     document.getElementById("hud-tl").textContent = "WebGL unavailable";
     return;
@@ -45,6 +46,6 @@ import { createSpace } from "../creations/space/index.js";
 
   const game = createSpace(field, PF, { createCockpit });
   window.__space = game;
-  field.frame = (T, dt) => game.frame(T, dt);
+  field.frame = (T, dt) => game.clock.tick(dt, (f) => game.frame(T, f));
   field.start();
 })();

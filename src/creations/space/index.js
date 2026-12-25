@@ -11,11 +11,26 @@ import { createExterior } from "./exterior.js";
 import { createAudio } from "./audio.js";
 import { SHIPS } from "./ships.js";
 import { createComms } from "./comms.js";
+import { createState } from "./game/state.js";
+import { createContracts } from "./game/contracts.js";
+import { createBoard } from "./game/board.js";
+import { createNav } from "./game/sectors.js";
+import { createEncounters } from "./game/encounters.js";
+import { createShop } from "./game/shop.js";
+import { createVignette } from "./game/vignette.js";
+import { createToast } from "./game/toast.js";
+import { createDecode } from "./game/decode.js";
 import { createCutscene } from "./cutscene.js";
+import { createClock } from "./runtime/loop.js";
+import { createInput } from "./runtime/input.js";
+import { CONTEXTS, inputCtx } from "./runtime/modes.js";
+import { createInterior } from "./interior/engine.js";
 import { CAST, LEGS, SOULS, ORREN_DOWN, ENDLESS, OVERSHOOT, WAVES } from "./story.js";
 
 export function createSpace(field, PF, mods = {}) {
   const N = field.N;
+  const state = createState();
+  PF.storyOn = () => state.doc.contracts.completed.length > 0; // courier first, Blackbird after
   field.mouseZone = () => false; // keyboard-only game; cursor is not an input
 
   // index-range layers on one field (plan's table, scaled to N)
@@ -47,7 +62,7 @@ export function createSpace(field, PF, mods = {}) {
   // pick screen and 1/2/3 picks + launches.
   let shipIdx = 0, ship = SHIPS[0];
   {
-    const want = PF.params.get("ship") || localStorage.getItem("space.ship");
+    const want = PF.params.get("ship") || state.doc.ship;
     const i = SHIPS.findIndex((s) => s.name === want);
     if (i >= 0) shipIdx = i;
   }
@@ -55,12 +70,12 @@ export function createSpace(field, PF, mods = {}) {
   // it). Chosen at pick time only; persisted, ?view= selects directly.
   let view = "cockpit";
   {
-    const want = PF.params.get("view") || localStorage.getItem("space.view");
+    const want = PF.params.get("view") || state.doc.view;
     if (want === "chase") view = "chase";
   }
   const setView = (m) => {
     view = m === "chase" ? "chase" : "cockpit";
-    localStorage.setItem("space.view", view);
+    state.set({ view }, "view");
     cam.chase = view === "chase";
     deck.setView(view);
   };
@@ -68,10 +83,11 @@ export function createSpace(field, PF, mods = {}) {
   const pickShip = (i) => {
     shipIdx = Math.max(0, Math.min(SHIPS.length - 1, i));
     ship = SHIPS[shipIdx];
-    localStorage.setItem("space.ship", ship.name);
+    state.set({ ship: ship.name }, "pick");
     cam.thrustK = ship.thrust; cam.capK = ship.cap; cam.turnK = ship.turn;
-    run.hullMax = ship.hullMax;
-    run.hull = ship.hullMax;
+    run.hullMax = state.doc.hullMax = ship.hullMax + (state.doc.upg.armor || 0);
+    state.doc.hull = Math.min(state.doc.hull || run.hullMax, run.hullMax);
+    run.hull = state.doc.hull;
     cockpit = mkCockpit(field, cam, PF, layers.cockpit, deck.pad);
     if (exterior) exterior.setShip(ship.name);
     deck.paint(ship);
@@ -80,7 +96,7 @@ export function createSpace(field, PF, mods = {}) {
   const run = {
     phase: PF.params.get("ship") ? "race" : "pick", // pick | race | fight | dock | over
     score: 0,
-    best: +localStorage.getItem("space.best") || 0,
+    best: state.doc.best,
     lives: 5,
     hull: 3,
     shield: 0,
@@ -118,9 +134,13 @@ export function createSpace(field, PF, mods = {}) {
   };
   const showPick = () => hud.showPick(SHIPS, shipIdx, view, repick, pickView, launch);
   pickShip(shipIdx);
-  // exterior body owns the cockpit layer tail, after motes+reticle+arrow
+  // exterior body owns the cockpit layer tail, after motes+reticle+arrow.
+  // On small N the proportional cockpit slice can't hold the cockpit plus
+  // the hull - clamp to a non-negative (possibly truncated) range rather
+  // than throw inside createSpace. Desktop proportions are unchanged.
+  const extLo = layers.cockpit.lo + cockpit.used;
   exterior = createExterior(field, cam, PF,
-    { lo: layers.cockpit.lo + cockpit.used, hi: layers.cockpit.hi });
+    { lo: extLo, hi: Math.max(layers.cockpit.hi, extLo) });
   exterior.setShip(ship.name);
   setView(view);
   if (run.phase === "pick") showPick();
@@ -161,16 +181,16 @@ export function createSpace(field, PF, mods = {}) {
     // drones; every 4th wave (or a 1-in-4 roll) fields exactly one heavy
     const roster = [];
     for (let i = 0; i < n; i++)
-      roster.push(run.wave < 3 ? "fighter" : PF.rnd() < 0.5 ? "drone" : "fighter");
-    if (run.wave >= 3 && (run.wave % 4 === 0 || PF.rnd() < 0.25))
-      roster[(PF.rnd() * roster.length) | 0] = "heavy";
+      roster.push(run.wave < 3 ? "fighter" : PF.streams.mission() < 0.5 ? "drone" : "fighter");
+    if (run.wave >= 3 && (run.wave % 4 === 0 || PF.streams.mission() < 0.25))
+      roster[(PF.streams.mission() * roster.length) | 0] = "heavy";
     for (const kind of roster) ent.spawnShip(kind);
     run.waveSize = ent.countAlive(); run.waveKills = 0;
     hud.flash(n > 1 ? `${n} hostiles inbound` : "hostile inbound", 1.6);
     // flavour on the radio, only into a quiet channel
-    if (!comms.busy() && PF.rnd() < 0.6) {
+    if (!comms.busy() && PF.streams.mission() < 0.6) {
       const pool = WAVES[run.storyDone ? 3 : run.legs];
-      comms.say([pool[(PF.rnd() * pool.length) | 0]]);
+      comms.say([pool[(PF.streams.mission() * pool.length) | 0]]);
     }
   }
 
@@ -195,7 +215,7 @@ export function createSpace(field, PF, mods = {}) {
       au.sfx("pick");
       if (kind === "boost") { cam.boost = 1; hud.pop("BST +10 - boost refilled", "#ffd159"); }
       else if (kind === "health") { run.hull = Math.min(run.hullMax, run.hull + 1); hud.pop("HUL +10 - hull patched", "#66f2b2"); }
-      else { run.shield = Math.min(6, run.shield + 2); hud.pop("SHD +10 - shield motes +2", "#598cf2"); }
+      else { run.shield = Math.min(run.shieldMax || 6, run.shield + 2); hud.pop("SHD +10 - shield motes +2", "#598cf2"); }
     },
   });
   const world = { ent, course, feed: hud.feed }; // feed: score popups under the reticle
@@ -203,18 +223,14 @@ export function createSpace(field, PF, mods = {}) {
 
   // snap tracking: teleports rigid layers every frame (crisp, no spring lag).
   // spring mode lets homing smooth camera motion. T toggles, persisted.
-  let snapTrack = localStorage.getItem("space.track") !== "spring"; // snap is the default; T flips to spring
+  let snapTrack = state.doc.track !== "spring"; // snap is the default; T flips to spring
 
-  const loadBoard = () => {
-    try { return JSON.parse(localStorage.getItem("space.board")) || []; }
-    catch { return []; }
-  };
   const saveScore = (name) => {
-    const b = loadBoard();
+    const b = state.board.load();
     b.push({ name, score: run.score });
     b.sort((a, c) => c.score - a.score);
     const top = b.slice(0, 10);
-    localStorage.setItem("space.board", JSON.stringify(top));
+    state.board.save(top);
     return top;
   };
 
@@ -238,47 +254,180 @@ export function createSpace(field, PF, mods = {}) {
     run.phase = "over";
     au.sfx("over");
     run.best = Math.max(run.best, run.score);
-    localStorage.setItem("space.best", run.best);
-    hud.gameOver(run, loadBoard(), saveScore, restart);
+    state.set({ best: run.best }, "best");
+    hud.gameOver(run, state.board.load(), saveScore, restart);
   }
 
-  const keys = Object.create(null);
-  const GAME_KEYS = new Set([
-    "KeyW", "KeyA", "KeyS", "KeyD", "KeyR", "KeyF", "KeyQ", "KeyE",
-    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space",
-    "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
-  ]);
-  addEventListener("keydown", (e) => {
-    if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const clock = createClock();
+  const input = createInput(CONTEXTS);
+  const keys = input.keys;
+  input.on = (code, e) => {
     au.unlock(); // any key is a gesture - safe to resume the context
-    if (GAME_KEYS.has(e.code)) e.preventDefault();
-    keys[e.code] = true;
-    if (e.code === "KeyM") {
+    if (code === "KeyP" && !e.repeat) {
+      clock.toggle();
+      hud.flash(clock.paused() ? "paused" : "resumed", 0.9);
+    }
+    if (code === "KeyM") {
       const m = au.toggle();
       hud.flash(m ? "muted" : "sound on", 0.8);
     }
-    if (e.code === "KeyT") {
+    if (code === "KeyT") {
       snapTrack = !snapTrack;
-      localStorage.setItem("space.track", snapTrack ? "snap" : "spring");
+      state.set({ track: snapTrack ? "snap" : "spring" }, "track");
       hud.flash(snapTrack ? "snap tracking" : "spring tracking", 0.9);
     }
-    if (e.code === "KeyV" && run.phase === "pick")
+    if (code === "KeyV" && run.phase === "pick")
       pickView(view === "chase" ? "cockpit" : "chase");
-    const dig = e.code === "Digit1" ? 0 : e.code === "Digit2" ? 1 : e.code === "Digit3" ? 2 : -1;
+    const dig = code === "Digit1" ? 0 : code === "Digit2" ? 1 : code === "Digit3" ? 2 : -1;
     if (dig >= 0 && run.phase === "pick") repick(dig); // preview the hull live
     else if (dig >= 0 && run.phase === "over") { pickShip(dig); hud.flash(`${ship.name} - R to launch`, 1.4); }
-    if ((e.code === "Enter" || e.code === "Space") && run.phase === "pick") launch();
-    if ((e.code === "Enter" || e.code === "Space") && run.phase === "dock" && !e.repeat) cine.skip();
-    if (e.code === "KeyR" && run.phase === "over") restart();
-  });
-  addEventListener("keyup", (e) => (keys[e.code] = false));
-  addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+    if ((code === "Enter" || code === "Space") && run.phase === "pick") launch();
+    if ((code === "Enter" || code === "Space") && run.phase === "dock" && !e.repeat) cine.skip();
+    if (code === "KeyE" && run.phase === "interior" && !e.repeat) {
+      if (board.isOpen()) board.open(false);
+      else if (shop.isOpen()) shop.open(false);
+      else interior.use();
+    }
+    if (code === "Escape") { board.open(false); shop.open(false); }
+    if (shop.isOpen() && run.phase === "interior") {
+      const n = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }[code] ?? -1;
+      if (n >= 0) {
+        const r = shop.buy(n);
+        say(r.ok ? `bought - ${r.item.name}` : `denied - ${r.why}`, 1.6);
+        shop.render();
+      }
+    }
+    // power routing in flight: 1/2/3 cycles engine/shield/weapons 0-2,
+    // budget 4 total - raising one channel starves another
+    if ((run.phase === "race" || run.phase === "fight") &&
+        (code === "Digit1" || code === "Digit2" || code === "Digit3")) {
+      const ch = "esw"[+code.slice(-1) - 1];
+      const p = state.doc.power;
+      p[ch] = (p[ch] + 1) % 3;
+      while (p.e + p.s + p.w > 4) for (const c of "esw") if (c !== ch && p[c] > 0) { p[c]--; break; }
+      state.set({ power: p }, "power");
+      hud.flash(`power e${p.e} s${p.s} w${p.w}`, 1.2);
+    }
+    if (board.isOpen() && run.phase === "interior") {
+      const n = code === "Digit1" ? 0 : code === "Digit2" ? 1 : code === "Digit3" ? 2 : -1;
+      if (n >= 0) {
+        const o = contracts.board()[n];
+        if (o) {
+          const r = contracts.accept(o.id);
+          say(r.ok ? `loaded - ${o.dest} ${o.mass}u` : `denied - ${r.why}`, 1.6);
+          board.render();
+        }
+      }
+    }
+    if (code === "KeyR" && run.phase === "over") {
+      // a campaign failure sends you home to repair, not back into the corridor
+      if (state.doc.mission.stage !== "new" || state.doc.contracts.active.length) {
+        run.lives = 5; run.hull = state.doc.hull;
+        run.phase = "interior";
+        interior.enter("anchor");
+        say("towed home - Anchor Station", 2);
+      } else restart();
+    }
+  };
   addEventListener("pointerdown", () => au.unlock()); // clicks are gestures too
   field.onResize = () => { cam.resize(); deck.resize(); };
 
+  // interior scene (T1): on-foot top-down rooms. Exiting hands control
+  // back to flight; ship state stays parked while inside.
+  const interior = createInterior({
+    keys,
+    onEnter: () => { hud.cine(true); au.engine(0, false); comms.clear(); },
+    onExit: () => {
+      hud.cine(false);
+      run.phase = ent.countAlive() ? "fight" : "race"; // a bailed fight resumes
+      if (interior.room && interior.room.id === "anchor" && state.doc.cells > 0) {
+        const cap = state.doc.power.s === 0 ? 0 : state.doc.power.s + 1;
+        const used = Math.min(state.doc.cells, Math.max(0, cap - run.shield));
+        if (used) { run.shield += used; state.set({ cells: state.doc.cells - used }, "cells"); }
+      }
+      const hadLeg = !!nav.target();
+      if (pendingDest) { // delivery done or skipped: the leg home is next
+        nav.setHomebound(cam);
+        hud.flash("course set - home", 1.4);
+        pendingDest = null;
+      } else {
+        const t = nav.setOutbound(cam) || nav.setHomebound(cam); // never stranded without a route home
+        hud.flash(nav.target() === t && t ? `course set - ${t.label}` : "back aboard", 1.2);
+      }
+      // only a genuinely new leg rolls contacts - reboarding mid-leg resumes
+      if (!hadLeg && nav.target()) enc.planLeg(cam, nav.target().z, PF.streams.mission, course.trackX, course.trackY);
+    },
+    onUse: (i) => {
+      if (i.act === "board") return board.open(true);
+      if (i.act === "shop") return shop.open(true);
+      if (i.act === "decode") return decode.open();
+      if (i.act === "medbay") return say(
+        state.doc.rescued ? `Doc: '${state.doc.rescued} pulled through - your doing'` : "Doc: 'Patch first, fly second'", 2);
+      if (i.act === "manifest") return say(contracts.manifest(), 2.4);
+      if (i.act === "loot") {
+        state.set({ credits: state.doc.credits + 35 }, "salvage");
+        say("salvage +35cr", 1.4, "#da5");
+        return;
+      }
+      if (i.act === "deliver") {
+        const paid = contracts.completeAll(pendingDest);
+        say(paid ? `handoff signed +${paid}cr` : "nothing to hand off", 2);
+        return;
+      }
+      if (i.type === "rescued") {
+        if (i.count) {
+          state.doc.rescued += i.count;
+          state.set({}, "rescue");
+          say(`survivor${i.count > 1 ? "s" : ""} aboard - ${state.doc.rescued} saved`, 2.2);
+        }
+        return;
+      }
+      if (i.type === "stunned") return say("drone down", 1.2, "#5ac");
+      if (i.type === "survivor") return say(i.s.say, 2);
+      if (i.type === "loot") say("crate looted", 1.4, "#da5");
+      else say(i.say || i.label, 1.6);
+    },
+  });
+  let pendingDest = null; // dest interior awaiting the handoff terminal
+  const contracts = createContracts(state);
+  const board = createBoard(contracts, state);
+  const nav = createNav(state, contracts);
+  const enc = createEncounters(state, PF.streams.mission);
+  const shop = createShop(state);
+  const vig = createVignette();
+  const toast = createToast();
+  // on-foot feedback has no deck to paint on - route flashes/pops to the toast
+  const say = (txt, t, col) => {
+    if (run.phase === "interior") toast.show(txt, t);
+    else col ? hud.pop(txt, col) : hud.flash(txt, t);
+  };
+  const decode = createDecode(state, hud);
+  const navEl = document.createElement("div");
+  navEl.style.cssText =
+    "position:fixed;right:12px;top:12px;z-index:8;font:13px monospace;" +
+    "color:#7fb0d8;text-align:right;pointer-events:none";
+  document.body.appendChild(navEl);
+  const wantInterior = PF.params.get("interior");
+  const legacy = PF.params.get("pick") || PF.params.get("ship") || PF.params.get("view");
+  if (wantInterior) {
+    run.phase = "interior";
+    hud.hidePick();
+    interior.enter(wantInterior === "1" ? "anchor" : wantInterior);
+  } else if (!legacy) {
+    // default entry: wake up on Anchor Station, on foot
+    run.phase = "interior";
+    hud.hidePick();
+    interior.enter("anchor");
+  }
+
   function restart() {
     run.phase = "race";
-    run.score = 0; run.combo = 0; run.lives = 5; run.hull = run.hullMax; run.shield = 0;
+    run.score = 0; run.combo = 0; run.lives = 5; run.hull = state.doc.hull; run.shield = 0;
+    if (state.doc.cells) { // stocked cells auto-charge the shields at launch
+      const cap = state.doc.power.s === 0 ? 0 : state.doc.power.s + 1;
+      const used = Math.min(state.doc.cells, cap);
+      if (used) { run.shield += used; state.set({ cells: state.doc.cells - used }, "cells"); }
+    }
     run.dist = 0; run.hostiles = 0; run.gatesPassed = 0; run.wave = 0;
     run.kills = 0; run.invuln = 0; run.jitter = 0;
     run.waveSize = 0; run.waveKills = 0;
@@ -308,7 +457,7 @@ export function createSpace(field, PF, mods = {}) {
   function story() {
     const lm = course.landmark;
     const dl = Math.hypot(lm.x - cam.x, lm.y - cam.y, lm.z - cam.z);
-    run.wreckDist = run.storyDone ? 0 : dl;
+    run.wreckDist = run.storyDone || dl > 9e8 ? 0 : dl; // parked landmark is not a target
     if (run.storyDone) return;
     const leg = LEGS[run.legs];
     if (legOpen !== run.legs) {
@@ -376,8 +525,11 @@ export function createSpace(field, PF, mods = {}) {
     hud.pop(`souls aboard +800${patched ? " - hull patched" : ""}`, "#66f2b2");
     if (run.legs >= LEGS.length) {
       run.storyDone = true;
+      if (state.doc.mission.stage === "hooked") state.set({ mission: { stage: "blackbird" } }, "blackbird");
       comms.say(ENDLESS);
-      hud.flash("endless run", 2);
+      hud.flash(state.doc.rescued
+        ? `Blackbird adrift - you brought ${state.doc.rescued} home`
+        : "Blackbird adrift - quiet ship", 2.5);
     } else {
       course.landmark.done = false;
       course.respawnLm(run.legs);
@@ -407,11 +559,23 @@ export function createSpace(field, PF, mods = {}) {
 
   let fireT = 0, prevAuto = false;
 
-  const game = { field, layers, cam, run, keys, course, ent, hit, deck, ext: exterior, auto: false, au, world, fx, hud, comms, cine };
+  const game = { field, layers, cam, run, keys, course, ent, hit, deck, ext: exterior, auto: false, au, world, fx, hud, comms, cine, clock, input, state, interior, contracts, board, nav, enc, shop, decode };
   Object.defineProperty(game, "ship", { get: () => ship.name });
   Object.defineProperty(game, "cockpit", { get: () => cockpit });
   Object.defineProperty(game, "view", { get: () => view });
+  let lastPhase = "";
   game.frame = (T, dt) => {
+    if (run.phase !== lastPhase) { // scene change: swap the input keymap, drop held keys
+      input.set(inputCtx(run.phase));
+      lastPhase = run.phase;
+    }
+    if (run.phase === "interior") {
+      navEl.textContent = "";
+      // modal overlays pause the room sim - walking while shopping was sloppy
+      if (!(board.isOpen() || shop.isOpen() || decode.isOpen())) interior.frame(dt);
+      toast.frame(dt);
+      return;
+    }
     const chase = view === "chase";
     au.engine(cam.speedK, cam.boosting);
     au.music(run.phase === "race" && run.legs === 2 && !run.storyDone ? "finale" : run.phase, cam.speedK);
@@ -440,10 +604,56 @@ export function createSpace(field, PF, mods = {}) {
     } else if (prevAuto) delete keys.KeyW; // clear autopilot residue once
     prevAuto = game.auto;
     cam.update(dt, keys);
+    if (run.hull !== state.doc.hull) {
+      if (run.hull < state.doc.hull) vig.hit();
+      state.set({ hull: run.hull }, "hull"); // ship condition persists
+    }
+    vig.frame(dt, run.hull, run.hullMax, cam.boosting ? 1 : 0);
+    toast.frame(dt);
+    // power routing effects: engines scale thrust, shields cap points,
+    // weapons offline at w0
+    cam.thrustK = ship.thrust * (0.6 + 0.4 * state.doc.power.e) * (1 + 0.15 * state.doc.upg.engine);
+    run.shieldMax = state.doc.power.s === 0 ? 0 : state.doc.power.s + 1;
+    if (run.shield > run.shieldMax) run.shield = run.shieldMax;
+    run.gunsOff = state.doc.power.w === 0;
     run.dist = Math.max(run.dist, -cam.z);
     run.invuln = Math.max(0, run.invuln - dt);
     run.jitter = Math.max(0, run.jitter - dt * 2.2);
     cam.diff = 1 + Math.min(0.7, run.dist / 16000);
+
+    // nav leg: cross the goal line -> dock at dest interior, then home
+    const t = nav.target();
+    const near = enc.nearest(cam);
+    navEl.textContent =
+      (t ? `${t.label}   ${Math.max(0, (cam.z - t.z) / 1000).toFixed(1)}km` : "") +
+      (near ? `\nCONTACT ${near.label}  ${((cam.z - near.z) / 1000).toFixed(1)}km` : "");
+    const e = enc.arrive(cam);
+    if (e) {
+      if (e.kind === "ambush") { // no interior - hostiles pounce mid-leg
+        startFight();
+        hud.flash("ambush - hostiles inbound", 2);
+        return;
+      }
+      run.phase = "interior";
+      interior.enter(e.kind);
+      say(`boarding - ${e.label}`, 2);
+      return;
+    }
+    const arr = nav.arrive(cam);
+    if (arr) {
+      if (arr.type === "delivered") {
+        pendingDest = arr.label;
+        run.phase = "interior";
+        interior.enter("delta");
+        say(`docked - ${arr.label}`, 2);
+        return;
+      } else if (arr.type === "home") {
+        run.phase = "interior";
+        interior.enter("anchor");
+        say("home - Anchor Station", 2);
+        return;
+      }
+    }
 
     story();
     if (run.phase === "dock") return dockFrame(0);
@@ -481,7 +691,7 @@ export function createSpace(field, PF, mods = {}) {
     // guns always hot - space fires in race too, there's just nothing
     // to hit between waves
     fireT -= dt;
-    if (keys.Space && fireT <= 0) {
+    if (keys.Space && fireT <= 0 && !run.gunsOff) {
       fireT = 0.13;
       ent.playerFire();
       au.sfx("bolt");

@@ -9,7 +9,7 @@
 // kind-3 pts bake with bz = 0..1 trail param; frame() extends them
 // behind the tail by speed so the wash reads as a live exhaust
 export function createExterior(field, cam, PF, layer) {
-  const rnd = PF.rnd;
+  const rnd = PF.streams.fx;
   const home = field.home, hcol = field.hcol, snap = field.snap,
     homed = field.homed, size = field.size, noFlock = field.noFlock;
 

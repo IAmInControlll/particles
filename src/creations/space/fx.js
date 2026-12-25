@@ -2,7 +2,7 @@
 // Dust is world-anchored in a sliding window around the camera. Bursts borrow
 // dust particles: release to drift with an impulse, then re-home.
 export function createFx(field, cam, PF, layer) {
-  const rnd = PF.rnd;
+  const rnd = PF.streams.fx;
   const N = layer.hi - layer.lo;
   const home = field.home, hcol = field.hcol, snap = field.snap,
     homed = field.homed, size = field.size, noFlock = field.noFlock, vel = field.vel;
@@ -29,6 +29,11 @@ export function createFx(field, cam, PF, layer) {
   const ePh = new Float32Array(ESC), eD = new Float32Array(ESC);
   for (let i = 0; i < ESC; i++) { ePh[i] = rnd() * 6.283; eD[i] = i * 0.16; }
   let escT = 0, escDur = 6, fxT = 0, eFrom = null;
+  // odd STR leaves a spare particle the streak pairs never write
+  if (STR & 1) {
+    const p = layer.lo + DUST_N + STR - 1;
+    home[p * 3] = -5e3; home[p * 3 + 1] = -5e3; size[p] = 0; homed[p] = 1; snap[p] = 1;
+  }
 
   // motes surround the camera in a sphere so drift/strafe reads in every direction
   const respawn = (i) => {
@@ -36,7 +41,7 @@ export function createFx(field, cam, PF, layer) {
     const w = Math.sqrt(1 - u * u);
     const r = 45 + rnd() * 900;
     let dx = Math.cos(a) * w, dy = u, dz = Math.sin(a) * w;
-    if ((dx * cam.fwd[0] + dy * cam.fwd[1] + dz * cam.fwd[2]) < 0 && rnd() < 0.45) {
+    if ((dx * cam.fwd[0] + dy * cam.fwd[1] + dz * cam.fwd[2]) < 0 && rnd() < 0.45 + cam.speedK * 0.3) {
       dx = -dx; dy = -dy; dz = -dz;
     }
     wx[i] = cam.x + dx * r;
@@ -117,26 +122,43 @@ export function createFx(field, cam, PF, layer) {
       // the sprite scale; pin a modest near depth so motes actually read
       home[j] = o[0]; home[j + 1] = o[1]; home[j + 2] = 1.1;
       if (snapMode) snap[p] = 1;
-      // dust is the near-field speed cue: it brightens and swells with speed
-      const g = 0.9 + cam.speedK * 1.6;
+      // dust is the near-field speed cue: it brightens and swells with
+      // speed, and lifts a little more on drift - it's the only motion
+      // cue a pure glide has left
+      const g = 0.9 + cam.speedK * 1.6 + (cam.drifting ? 0.35 : 0);
       const c = [PF.PAL.dim, PF.PAL.mist, PF.PAL.sky][COLS[i]];
       hcol[j] = c[0] * base[i] * g; hcol[j + 1] = c[1] * base[i] * g; hcol[j + 2] = c[2] * base[i] * g;
       size[p] = (0.5 + (COLS[i] ? 0.4 : 0.2)) * (1 + cam.speedK * 1.8);
     }
 
-    // warp streaks: screen-space rays out of frame center. Radius runs
-    // outward fast and wraps back; size and lum scale with speed. Below
-    // ~half speed they park offscreen. deck.cull clips them to the panes.
-    const sk = Math.max(0, Math.min(1, (cam.speedK - 0.5) * 2.4));
+    // warp streaks: head+tail pairs radiating from the velocity vanishing
+    // point - screen center while the nose and motion agree, swung off-
+    // axis on drifts and strafes so the rays read where you're actually
+    // going. Radius runs outward and wraps; tails lag the head by a speed-
+    // scaled length so each pair draws a ray, not a dot. Below ~third
+    // speed they park offscreen unless boost or a gate surge flares them.
+    const sk0 = Math.max(0, Math.min(1, (cam.speedK - 0.34) * 2.2));
+    const sk = cam.boosting || cam.surgeT > 0 ? Math.max(sk0, 0.85) : sk0;
+    let ox = cam.cx + cam.ox, oy = cam.cy + cam.oy;
+    const vsp = Math.hypot(cam.vx, cam.vy, cam.vz);
+    if (sk > 0 && vsp > 60 && cam.project(cam.x + cam.vx * 6, cam.y + cam.vy * 6, cam.z + cam.vz * 6)) {
+      let ddx = (o[0] - ox) * 0.5, ddy = (o[1] - oy) * 0.5;
+      const dm = Math.hypot(ddx, ddy), dcap = Math.min(cam.cx, cam.cy) * 0.45;
+      if (dm > dcap) { ddx *= dcap / dm; ddy *= dcap / dm; }
+      ox += ddx; oy += ddy;
+    }
     const RMAX = Math.hypot(cam.cx, cam.cy) + 90;
-    const ox = cam.cx + cam.ox, oy = cam.cy + cam.oy;
-    for (let i = 0; i < STR; i++) {
-      const p = layer.lo + DUST_N + i, j = p * 3;
+    const SN = STR >> 1;
+    for (let i = 0; i < SN; i++) {
+      const ph = layer.lo + DUST_N + i * 2, jh = ph * 3;
+      const pt = ph + 1, jt = pt * 3;
       if (sk <= 0) {
         sR[i] = rnd() * 60;
-        if (home[j] > -4e3 || size[p] > 0) {
-          home[j] = -5e3; home[j + 1] = -5e3; home[j + 2] = 0;
-          size[p] = 0; snap[p] = 1;
+        for (const [p2, j2] of [[ph, jh], [pt, jt]]) {
+          if (home[j2] > -4e3 || size[p2] > 0) {
+            home[j2] = -5e3; home[j2 + 1] = -5e3; home[j2 + 2] = 0;
+            size[p2] = 0; snap[p2] = 1;
+          }
         }
         continue;
       }
@@ -145,16 +167,29 @@ export function createFx(field, cam, PF, layer) {
         sR[i] = 24 + rnd() * 90;
         sA[i] = rnd() * 6.283;
       }
-      homed[p] = 1;
-      home[j] = ox + Math.cos(sA[i]) * sR[i];
-      home[j + 1] = oy + Math.sin(sA[i]) * sR[i];
-      home[j + 2] = 1.0;
-      if (snapMode) snap[p] = 1;
+      const ca = Math.cos(sA[i]), sa = Math.sin(sA[i]);
       const lum = (0.12 + sk * 0.6) * sV[i];
-      size[p] = (0.55 + sk * 1.3) * (0.5 + sV[i] * 0.5);
-      hcol[j] = PF.PAL.mist[0] * lum;
-      hcol[j + 1] = PF.PAL.mist[1] * lum;
-      hcol[j + 2] = PF.PAL.mist[2] * lum;
+      const bk = sk * sk * 0.45; // boost heat: mist warms toward hot
+      const sz = (0.55 + sk * 1.3) * (0.5 + sV[i] * 0.5);
+      const cr = (PF.PAL.mist[0] + (PF.PAL.hot[0] - PF.PAL.mist[0]) * bk) * lum;
+      const cg = (PF.PAL.mist[1] + (PF.PAL.hot[1] - PF.PAL.mist[1]) * bk) * lum;
+      const cb = (PF.PAL.mist[2] + (PF.PAL.hot[2] - PF.PAL.mist[2]) * bk) * lum;
+      homed[ph] = 1;
+      home[jh] = ox + ca * sR[i]; home[jh + 1] = oy + sa * sR[i]; home[jh + 2] = 1.0;
+      size[ph] = sz;
+      hcol[jh] = cr; hcol[jh + 1] = cg; hcol[jh + 2] = cb;
+      if (snapMode) snap[ph] = 1;
+      const rt = sR[i] - (12 + sk * 66 * sV[i]);
+      if (rt > 10) {
+        homed[pt] = 1;
+        home[jt] = ox + ca * rt; home[jt + 1] = oy + sa * rt; home[jt + 2] = 1.0;
+        size[pt] = sz * 0.7;
+        hcol[jt] = cr * 0.45; hcol[jt + 1] = cg * 0.45; hcol[jt + 2] = cb * 0.45;
+        if (snapMode) snap[pt] = 1;
+      } else if (home[jt] > -4e3 || size[pt] > 0) {
+        home[jt] = -5e3; home[jt + 1] = -5e3; home[jt + 2] = 0;
+        size[pt] = 0; snap[pt] = 1;
+      }
     }
 
     // escort pods trail astern: warm amber lights, each pod's own clock

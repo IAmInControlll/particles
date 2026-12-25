@@ -16,8 +16,17 @@ export function createHud() {
     msg.style.opacity = 1;
     msgT = dur;
   };
+  // rapid repeats of the same event collapse into one line (xN) so a
+  // furball doesn't flood the feed - the deck draws e.text verbatim
   hud.pop = (text, col = "") => {
-    hud.feed.push({ text, col, t: 0 });
+    const last = hud.feed[hud.feed.length - 1];
+    if (last && last.base === text && last.col === col && last.t < 0.9) {
+      last.n++;
+      last.text = `${last.base} x${last.n}`;
+      last.t = 0;
+      return;
+    }
+    hud.feed.push({ text, base: text, col, n: 1, t: 0 });
     if (hud.feed.length > 8) hud.feed.splice(0, hud.feed.length - 8);
   };
 
@@ -77,6 +86,11 @@ export function createHud() {
   hud.hideOver = () => (over.style.display = "none");
 
   const pick = document.getElementById("pick");
+  // five-tick stat read so the hull choice is a choice, not a tag line
+  const bar = (v, max) => "|".repeat(Math.max(1, Math.min(5, Math.round(v / max * 5)))).padEnd(5, "-");
+  const stats = (s) =>
+    `THR ${bar(s.thrust, 1.2)} SPD ${bar(s.cap, 1.05)} AGI ${bar(s.turn, 1.28)}` +
+    ` HUL ${bar(s.hullMax, 4)} PAY ${bar(s.scoreMul, 1.2)}`;
   hud.showPick = (ships, cur, view, onPick, onView, onLaunch) => {
     pick.style.display = "block";
     pick.innerHTML =
@@ -86,7 +100,8 @@ export function createHud() {
       `thread the old relay rings to carry her signal - dock and get them out.</div>` +
       `<div>pick your ship - the cockpit is the preview</div>` +
       ships.map((s, i) =>
-        `<div class="ship${i === cur ? " cur" : ""}" data-i="${i}">[${i + 1}] ${s.name} <span>${s.tag}</span></div>`
+        `<div class="ship${i === cur ? " cur" : ""}" data-i="${i}">[${i + 1}] ${s.name} <span>${s.tag}</span>` +
+        `<br><span>${stats(s)}</span></div>`
       ).join("") +
       `<div class="views">view ` +
         `<span class="vopt${view === "cockpit" ? " cur" : ""}" data-v="cockpit">cockpit</span> / ` +

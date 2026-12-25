@@ -30,12 +30,15 @@ const FAR = 2500; // aim points project from far out so muzzle parallax vanishes
 const u = [0, 0, 0];
 const pip = { x: 0, y: 0 }; // last drawn pip, exposed for probes
 export const aimState = { pip, tol: 0, on: false };
+let wasLock = false, lockT0 = 0; // acquire pulse clock - cosmetic only
 
 export function drawAim(g, cam, ent, W, H, blink) {
   const o = cam.out;
+  const now = performance.now() * 0.001;
   g.save();
   g.globalAlpha = blink;
   aimState.on = false;
+  let anyOn = false;
   // where a bolt fired right now actually flies: true fwd, not the chase eye
   const aimOk = cam.project(cam.x + cam.fwd[0] * FAR, cam.y + cam.fwd[1] * FAR, cam.z + cam.fwd[2] * FAR);
   const ax = o[0], ay = o[1];
@@ -51,7 +54,11 @@ export function drawAim(g, cam, ent, W, H, blink) {
     if (leadAim(cam, s, u) && aimOk && cam.project(cam.x + u[0] * FAR, cam.y + u[1] * FAR, cam.z + u[2] * FAR)) {
       const px = o[0], py = o[1];
       const on = aimOk && Math.hypot(px - ax, py - ay) <= tol;
-      g.strokeStyle = "rgba(255,130,112,.5)"; g.lineWidth = 1.4;
+      // tether fades into the hull so the eye lands on the pip, not the line
+      const tg = g.createLinearGradient(sx, sy, px, py);
+      tg.addColorStop(0, "rgba(255,130,112,0)");
+      tg.addColorStop(1, "rgba(255,130,112,.55)");
+      g.strokeStyle = tg; g.lineWidth = 1.4;
       g.beginPath(); g.moveTo(sx, sy); g.lineTo(px, py); g.stroke();
       g.shadowColor = "#ff6a58";
       if (on) {
@@ -60,9 +67,30 @@ export function drawAim(g, cam, ent, W, H, blink) {
         g.beginPath(); g.arc(px, py, 4.5, 0, TAU); g.fill();
         g.strokeStyle = "#ffc0b4"; g.lineWidth = 2.2;
         g.beginPath(); g.arc(px, py, 9, 0, TAU); g.stroke();
+        // lock cue: four ticks orbit the ring so a live solution reads
+        // at a glance; a one-shot pulse expands on the false->true edge
+        const rot = now * 5;
+        g.strokeStyle = "#ffe6e0"; g.lineWidth = 1.6;
+        g.beginPath();
+        for (let q = 0; q < 4; q++) {
+          const a = rot + q * 1.5708;
+          g.moveTo(px + Math.cos(a) * 11.5, py + Math.sin(a) * 11.5);
+          g.lineTo(px + Math.cos(a) * 15.5, py + Math.sin(a) * 15.5);
+        }
+        g.stroke();
+        const aq = 1 - (now - lockT0) / 0.3;
+        if (aq > 0) {
+          g.globalAlpha = blink * aq;
+          g.strokeStyle = "#ff8a76"; g.lineWidth = 1.4;
+          g.beginPath(); g.arc(px, py, 9 + (1 - aq) * 26, 0, TAU); g.stroke();
+          g.globalAlpha = blink;
+        }
+        anyOn = true;
       } else {
         g.strokeStyle = "rgba(255,150,132,.9)"; g.lineWidth = 1.8;
         g.beginPath(); g.arc(px, py, 4.5, 0, TAU); g.stroke();
+        g.fillStyle = "rgba(255,150,132,.9)";
+        g.beginPath(); g.arc(px, py, 1.4, 0, TAU); g.fill();
       }
       g.shadowBlur = 0;
       if (!aimState.on || on) { pip.x = px; pip.y = py; aimState.tol = tol; aimState.on = on; }
@@ -78,7 +106,8 @@ export function drawAim(g, cam, ent, W, H, blink) {
       }
     }
   }
-  // reticle hit marker; a kill is bigger, brighter, and lasts longer
+  // reticle hit marker; a kill is bigger, brighter, lasts longer, and
+  // throws one expanding ring so the kill lands visually, not just louder
   const m = ent.mark;
   if (m.t > 0) {
     const k = m.kill ? Math.min(1, m.t / 0.3) : Math.min(1, m.t / 0.15);
@@ -95,6 +124,13 @@ export function drawAim(g, cam, ent, W, H, blink) {
         g.lineTo(cx + sx * r1, cy + sy * r1);
       }
     g.stroke();
+    if (m.kill) {
+      g.globalAlpha = blink * k * 0.9;
+      g.lineWidth = 1.5;
+      g.beginPath(); g.arc(cx, cy, 14 + (1 - k) * 34, 0, TAU); g.stroke();
+    }
   }
+  if (anyOn && !wasLock) lockT0 = now;
+  wasLock = anyOn;
   g.restore();
 }

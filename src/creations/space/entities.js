@@ -2,7 +2,7 @@
 // ent layer; each entity rigidly transforms a design-space body per frame.
 // Dead entities release their range to drift with an outward impulse.
 export function createEntities(field, cam, PF, layer, ctx) {
-  const rnd = PF.rnd;
+  const rnd = PF.streams.ent;
   const home = field.home, hcol = field.hcol, snap = field.snap,
     homed = field.homed, size = field.size, noFlock = field.noFlock,
     vel = field.vel, pos = field.pos;
